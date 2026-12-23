@@ -73,6 +73,9 @@ def limpar_numero(valor):
         texto = texto.replace(",", ".")
     return float(texto) if texto else 0.0
 
+def formatar_br(numero):
+    return f"{numero:.2f}".replace(".", ",")
+
 def extrair_nota_bb(arquivo_pdf):
     texto = ""
     with pdfplumber.open(arquivo_pdf) as pdf:
@@ -154,19 +157,27 @@ with st.expander("📥 Importar Nota de Corretagem ou Ordem (PDF)", expanded=Fal
         for arq in arquivos:
             ops = extrair_nota_bb(arq)
             for op in ops:
-                novas_linhas.append([op["Data"], op["Tipo"], op["Ticker"], op["Classe"], op["Quantidade"], op["Preco"], op["Taxas"]])
+                novas_linhas.append([
+                    op["Data"],
+                    op["Tipo"],
+                    op["Ticker"],
+                    op["Classe"],
+                    op["Quantidade"],
+                    formatar_br(op["Preco"]),
+                    formatar_br(op["Taxas"])
+                ])
         
         if novas_linhas:
             if not sheet.get_all_values():
                 sheet.append_row(["Data", "Tipo", "Ticker", "Classe", "Quantidade", "Preco", "Taxas"])
-            sheet.append_rows(novas_linhas, value_input_option="RAW")
+            sheet.append_rows(novas_linhas, value_input_option="USER_ENTERED")
             st.success(f"{len(novas_linhas)} ordem(ns) importada(s) com sucesso!")
             st.rerun()
         else:
             st.warning("Nenhuma ordem identificada. Verifique se o PDF é uma nota padrão ou detalhamento de ordem do BB.")
 
 # 4. CARREGAR HISTÓRICO E CALCULAR CARTEIRA SWING TRADE
-dados = sheet.get_all_records(value_render_option="UNFORMATTED_VALUE")
+dados = sheet.get_all_records(value_render_option="FORMATTED_VALUE")
 
 if dados:
     df = pd.DataFrame(dados)
@@ -186,7 +197,7 @@ if dados:
     for _, row in df.iterrows():
         t = str(row["Ticker"]).strip()
         tipo = str(row["Tipo"]).strip()
-        qtd = int(row["Quantidade"])
+        qtd = int(limpar_numero(row["Quantidade"]))
         preco = limpar_numero(row["Preco"])
         taxas = limpar_numero(row["Taxas"])
 
@@ -234,5 +245,4 @@ if dados:
         st.dataframe(pd.DataFrame(lucro_realizado), use_container_width=True, hide_index=True)
 else:
     st.info("Sua planilha está vazia. Abra a aba acima para importar sua primeira nota de corretagem.")
-
 

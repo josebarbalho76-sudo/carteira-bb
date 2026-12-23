@@ -12,10 +12,12 @@ st.caption("Controle de Swing Trade • Ações, FIIs e FI-Infras")
 # Conexão com Google Sheets
 @st.cache_resource
 @st.cache_resource
+@st.cache_resource
 def conectar_sheets():
     credenciais = dict(st.secrets["gcp_service_account"])
     client = gspread.service_account_from_dict(credenciais)
-    return client.open("Carteira_BB").worksheet("Ordens")
+    return client.open_by_key("https://docs.google.com/spreadsheets/d/1r3dDlYJvM5RQxa09mjWNU1Tmj6Su4YnYKVsTXZ0e7s8/edit?gid=0#gid=0").worksheet("Ordens")
+
 sheet = conectar_sheets()
 
 # Mapa básico para corrigir nomes do pregão BB Investimentos para Tickers

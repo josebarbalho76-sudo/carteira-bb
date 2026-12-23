@@ -12,7 +12,7 @@ st.caption("Controle de Swing Trade • Ações, FIIs e FI-Infras")
 # Conexão com Google Sheets
 @st.cache_resource
 def conectar_sheets():
-    scopes = ["https://googleapis.com", "https://googleapis.com"]
+    scopes = [f"https://{d}/auth/{s}" for d in ["googleapis.com"] for s in ["spreadsheets", "drive"]]
     creds = Credentials.from_service_account_info(st.secrets["gcp_service_account"], scopes=scopes)
     client = gspread.authorize(creds)
     return client.open("Carteira_BB").worksheet("Ordens")

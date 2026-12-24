@@ -6,7 +6,6 @@ import re
 
 st.set_page_config(page_title="Carteira BB Swing Trade", layout="centered")
 
-# 1. BLOQUEIO DE ACESSO PRIVADO (SENHA)
 if "autenticado" not in st.session_state:
     st.session_state["autenticado"] = False
 
@@ -25,7 +24,6 @@ if not st.session_state["autenticado"]:
 st.title("📈 Carteira BB Investimentos")
 st.caption("Controle de Swing Trade • Ações, FIIs e FI-Infras")
 
-# 2. CONEXÃO COM GOOGLE SHEETS
 @st.cache_resource
 def conectar_sheets():
     credenciais = dict(st.secrets["gcp_service_account"])
@@ -84,7 +82,6 @@ def extrair_nota_bb(arquivo_pdf):
 
     ordens = []
 
-    # MODO A: PDF de "Detalhamento Ordem" (Home Broker BB no mesmo dia)
     if "Detalhamento Ordem" in texto:
         ativo_m = re.search(r'Ativo:\s*([A-Z0-9]+)', texto)
         op_m = re.search(r'Operação:\s*(Compra|Venda)', texto, re.IGNORECASE)
@@ -112,7 +109,6 @@ def extrair_nota_bb(arquivo_pdf):
             })
         return ordens
 
-    # MODO B: Nota de Corretagem Oficial (Padrão SINACOR)
     data_match = re.search(r'Data pregão\s+(\d{2}/\d{2}/\d{4})', texto, re.IGNORECASE)
     if not data_match:
         data_match = re.search(r'(\d{2}/\d{2}/\d{4})', texto)
@@ -149,7 +145,6 @@ def extrair_nota_bb(arquivo_pdf):
 
     return ordens
 
-# 3. UPLOAD DE NOTAS OU DETALHAMENTO DE ORDENS
 with st.expander("📥 Importar Nota de Corretagem ou Ordem (PDF)", expanded=False):
     arquivos = st.file_uploader("Selecione um ou mais PDFs do BB Investimentos", type="pdf", accept_multiple_files=True)
     if arquivos and st.button("Processar e Salvar no Google Sheets"):
@@ -176,7 +171,6 @@ with st.expander("📥 Importar Nota de Corretagem ou Ordem (PDF)", expanded=Fal
         else:
             st.warning("Nenhuma ordem identificada. Verifique se o PDF é uma nota padrão ou detalhamento de ordem do BB.")
 
-# 4. CARREGAR HISTÓRICO E CALCULAR CARTEIRA SWING TRADE
 dados = sheet.get_all_records(value_render_option="FORMATTED_VALUE")
 
 if dados:
@@ -222,7 +216,6 @@ if dados:
                 carteira[t]["Custo_Total"] = 0.0
                 carteira[t]["PM"] = 0.0
 
-    # Exibição Mobile-Friendly
     resumo = []
     for t, info in carteira.items():
         if info["Qtd"] > 0:
@@ -245,4 +238,3 @@ if dados:
         st.dataframe(pd.DataFrame(lucro_realizado), use_container_width=True, hide_index=True)
 else:
     st.info("Sua planilha está vazia. Abra a aba acima para importar sua primeira nota de corretagem.")
-

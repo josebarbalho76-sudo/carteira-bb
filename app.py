@@ -127,7 +127,8 @@ def extrair_nota_bb(arquivo_pdf):
             bloco_sem_ticker = re.sub(r'^\s*[A-Z]{4}\d{1,2}\s*-', '', bloco)
             valores_rs = re.findall(r'R\$\s*([\d.,]+)', bloco_sem_ticker)
             antes_rs = bloco_sem_ticker.split("R$")[0] if "R$" in bloco_sem_ticker else ""
-            qtds = re.findall(r'(?<![A-Z0-9])(\d{1,6})(?![A-Z0-9])', antes_rs)
+            qtds = re.findall(r'\b(\d{1,6})\b', antes_rs)
+
 
             if valores_rs and qtds:
                 qtd = int(qtds[-1])

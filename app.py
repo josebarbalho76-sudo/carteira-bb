@@ -109,41 +109,43 @@ def extrair_nota_bb(arquivo_pdf):
             texto += txt_p + "\n"
             paginas_palavras.append((txt_p, page.extract_words()))
 
-    # A) RELATÓRIO ANUAL CONSOLIDADO DA B3 (USANDO LAYOUT VISUAL)
+    # A) RELATÓRIO ANUAL CONSOLIDADO DA B3
     if "Relatório anual consolidado" in texto and "Posição" in texto:
-        ano_m = re.search(r'Data:\s*(\d{4})', texto)
+        texto_posicao = texto.split("Proventos recebidos")[0]
+        ano_m = re.search(r'Data:\s*(\d{4})', texto_posicao)
         data_pos = f"31/12/{ano_m.group(1)}" if ano_m else "31/12/2025"
 
         consolidado = {}
-        arquivo_pdf.seek(0)
-        with pdfplumber.open(arquivo_pdf) as pdf:
-            for page in pdf.pages:
-                txt_layout = page.extract_text(layout=True) or ""
-                if "Proventos recebidos" in txt_layout and "Posição" not in txt_layout:
-                    break
+        # Divide o texto inteiro (sem depender de quebra de linha) a cada ocorrência de TICKER + hífen
+        partes = re.split(r'(?=\b[A-Z]{4}\d{1,2}\s*[-–])', texto_posicao)
 
-                for linha in txt_layout.splitlines():
-                    # Procura ticker no início da linha (com ou sem espaço antes do hífen)
-                    ticker_m = re.match(r'^\s*([A-Z]{4}\d{1,2})\s*-', linha.strip().upper())
-                    if not ticker_m:
-                        continue
-                    ticker = ticker_m.group(1)
+        for bloco in partes:
+            ticker_m = re.match(r'^\s*([A-Z]{4}\d{1,2})\s*[-–]', bloco.strip())
+            if not ticker_m:
+                continue
+            ticker = ticker_m.group(1).upper()
 
-                    # Remove o ticker do início para não confundir o "11" com quantidade
-                    resto = re.sub(r'^\s*[A-Z]{4}\d{1,2}\s*-', '', linha.strip())
+            # Remove o ticker do início para não confundir o "11" com quantidade
+            resto = re.sub(r'^\s*[A-Z]{4}\d{1,2}\s*[-–]', '', bloco.strip())
+            # Limita o bloco até o próximo "Total" ou "Posição" para não pegar números do rodapé
+            resto = re.split(r'(?:Total|Posição\s*-|As informações)', resto)[0]
 
-                    # Captura os valores em R$ (o 1º é Preço de fechamento, o 2º é Valor Atualizado)
-                    valores_rs = re.findall(r'R\$\s*([\d.,]+)', resto)
-                    antes_rs = resto.split("R$")[0] if "R$" in resto else ""
-                    qtds = re.findall(r'\b(\d+(?:\.\d{3})*)\b', antes_rs)
+            # Procura padrão no final do item: QUANTIDADE  R$ PRECO  R$ TOTAL
+            m_vals = re.search(
+                r'\b(\d+(?:\.\d{3})*)\s+R\$\s*([\d.,]+)\s+R\$\s*([\d.,]+)',
+                resto.replace("\n", " ")
+            )
+            if m_vals:
+                qtd = int(m_vals.group(1).replace(".", ""))
+                preco = limpar_numero(m_vals.group(2))
+                if qtd > 0 and preco > 0:
+                    if ticker not in consolidado:
+                        consolidado[ticker] = {"Qtd": 0, "Preco": preco}
+                    consolidado[ticker]["Qtd"] += qtd
 
-                    if valores_rs and qtds:
-                        qtd = int(qtds[-1].replace(".", ""))
-                        preco = limpar_numero(valores_rs[0])
-                        if qtd > 0 and preco > 0:
-                            if ticker not in consolidado:
-                                consolidado[ticker] = {"Qtd": 0, "Preco": preco}
-                            consolidado[ticker]["Qtd"] += qtd
+        if not consolidado:
+            st.error("Diagnóstico — Texto extraído da Página 1 do PDF:")
+            st.code(texto_posicao[:1500])
 
         return [
             {

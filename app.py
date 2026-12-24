@@ -113,7 +113,7 @@ def extrair_nota_bb(arquivo_pdf):
         data_pos = f"31/12/{ano_m.group(1)}" if ano_m else "31/12/2025"
 
         texto_limpo = re.sub(r'As informações disponíveis.*?\d+/10', '', texto_posicao, flags=re.DOTALL)
-        texto_limpo = re.sub(r'Relatório anual consolidado.*?(?:Atualizado|atualizado)', '', texto_limpo, flags=re.DOTALL)
+
 
         partes = re.split(r'(?=\b[A-Z]{4}\d{1,2}\s*-)', texto_limpo)
 

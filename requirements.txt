@@ -3,3 +3,4 @@ pdfplumber
 pandas
 gspread
 google-auth
+yfinance

@@ -146,29 +146,60 @@ def extrair_nota_bb(arquivo_pdf):
 
     return ordens
 
+from collections import Counter
+
+# 3. UPLOAD DE NOTAS OU DETALHAMENTO DE ORDENS (COM BLOQUEIO DE DUPLICIDADE)
 with st.expander("📥 Importar Nota de Corretagem ou Ordem (PDF)", expanded=False):
     arquivos = st.file_uploader("Selecione um ou mais PDFs do BB Investimentos", type="pdf", accept_multiple_files=True)
     if arquivos and st.button("Processar e Salvar no Google Sheets"):
+        existentes = sheet.get_all_values(value_render_option="FORMATTED_VALUE")
+        if not existentes:
+            sheet.append_row(["Data", "Tipo", "Ticker", "Classe", "Quantidade", "Preco", "Taxas"])
+            existentes = [["Data", "Tipo", "Ticker", "Classe", "Quantidade", "Preco", "Taxas"]]
+
+        # Conta quantas vezes cada ordem exata já existe na planilha
+        contagem_existente = Counter(
+            (r[0].strip(), r[1].strip(), r[2].strip(), str(r[4]).strip(), str(r[5]).strip(), str(r[6]).strip())
+            for r in existentes[1:] if len(r) >= 7
+        )
+
         novas_linhas = []
+        ignoradas = 0
+        contagem_lote = Counter()
+
         for arq in arquivos:
             ops = extrair_nota_bb(arq)
             for op in ops:
-                novas_linhas.append([
-                    op["Data"],
-                    op["Tipo"],
-                    op["Ticker"],
-                    op["Classe"],
-                    op["Quantidade"],
+                chave = (
+                    op["Data"].strip(),
+                    op["Tipo"].strip(),
+                    op["Ticker"].strip(),
+                    str(op["Quantidade"]).strip(),
                     formatar_br(op["Preco"]),
                     formatar_br(op["Taxas"])
-                ])
+                )
+                contagem_lote[chave] += 1
+                if contagem_lote[chave] > contagem_existente[chave]:
+                    novas_linhas.append([
+                        op["Data"],
+                        op["Tipo"],
+                        op["Ticker"],
+                        op["Classe"],
+                        op["Quantidade"],
+                        formatar_br(op["Preco"]),
+                        formatar_br(op["Taxas"])
+                    ])
+                else:
+                    ignoradas += 1
         
         if novas_linhas:
-            if not sheet.get_all_values():
-                sheet.append_row(["Data", "Tipo", "Ticker", "Classe", "Quantidade", "Preco", "Taxas"])
             sheet.append_rows(novas_linhas, value_input_option="USER_ENTERED")
-            st.success(f"{len(novas_linhas)} ordem(ns) importada(s) com sucesso!")
+            st.success(f"{len(novas_linhas)} ordem(ns) nova(s) importada(s) com sucesso!")
+            if ignoradas > 0:
+                st.info(f"{ignoradas} ordem(ns) repetida(s) foram ignoradas automaticamente.")
             st.rerun()
+        elif ignoradas > 0:
+            st.warning("Todas as ordens deste PDF já estavam cadastradas na planilha!")
         else:
             st.warning("Nenhuma ordem identificada. Verifique se o PDF é uma nota padrão ou detalhamento de ordem do BB.")
 

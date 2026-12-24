@@ -62,14 +62,15 @@ def classificar_ativo(ticker):
     return "Ação"
 
 def limpar_numero(valor):
-    if isinstance(valor, (int, float)):
-        return float(valor)
-    texto = str(valor).strip().replace("R$", "").strip()
+    texto = str(valor).strip().replace("R$", "").replace(" ", "")
     if "," in texto and "." in texto:
         texto = texto.replace(".", "").replace(",", ".")
     elif "," in texto:
         texto = texto.replace(",", ".")
-    return float(texto) if texto else 0.0
+    try:
+        return float(texto)
+    except ValueError:
+        return 0.0
 
 def formatar_br(numero):
     return f"{numero:.2f}".replace(".", ",")
@@ -171,7 +172,9 @@ with st.expander("📥 Importar Nota de Corretagem ou Ordem (PDF)", expanded=Fal
         else:
             st.warning("Nenhuma ordem identificada. Verifique se o PDF é uma nota padrão ou detalhamento de ordem do BB.")
 
-dados = sheet.get_all_records(value_render_option="FORMATTED_VALUE")
+linhas_brutas = sheet.get_all_values(value_render_option="FORMATTED_VALUE")
+dados = [dict(zip(linhas_brutas[0], linha)) for linha in linhas_brutas[1:]] if len(linhas_brutas) > 1 else []
+
 
 if dados:
     df = pd.DataFrame(dados)

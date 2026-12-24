@@ -27,14 +27,12 @@ if not st.session_state["autenticado"]:
 st.title("📈 Carteira BB Investimentos")
 st.caption("Controle de Swing Trade • Ações, FIIs, FI-Infras e BDRs")
 
-
 # 2. CONEXÃO COM GOOGLE SHEETS
 @st.cache_resource
 def conectar_planilha():
   credenciais = dict(st.secrets["gcp_service_account"])
   client = gspread.service_account_from_dict(credenciais)
   return client.open_by_key("1r3dDlYJvM5RQxa09mjWNU1Tmj6Su4YnYKVsTXZ0e7s8")
-
 
 planilha_gs = conectar_planilha()
 sheet = planilha_gs.worksheet("Ordens")
@@ -52,12 +50,14 @@ MAPA_TICKERS = {
     "IFRI": "IFRI11",
     "DIVS": "DIVS11",
     "BODB": "BODB11",
+    "B3": "B3SA3",
 }
-
 
 def identificar_ticker(descricao):
   desc_upper = descricao.upper()
-  match = re.search(r"\b([A-Z]{4}(?:3|4|5|6|11))\b", desc_upper)
+  match = re.search(
+      r"\b([A-Z0-9]{4}(?:3|4|5|6|11|32|33|34|35))\b", desc_upper
+  )
   if match:
     return match.group(1)
   for nome, ticker in MAPA_TICKERS.items():
@@ -65,14 +65,12 @@ def identificar_ticker(descricao):
       return ticker
   return desc_upper.split()[0]
 
-
 def classificar_ativo(ticker):
   if ticker.endswith("11"):
     return "FII / FI-Infra"
   if ticker.endswith(("32", "33", "34", "35")):
     return "BDR"
   return "Ação"
-
 
 def limpar_numero(valor):
   texto = str(valor).strip().replace("R$", "").replace(" ", "")
@@ -85,10 +83,8 @@ def limpar_numero(valor):
   except ValueError:
     return 0.0
 
-
 def formatar_br(numero):
   return f"{numero:.2f}".replace(".", ",")
-
 
 # 3. BUSCA DE COTAÇÃO ATUAL NA B3 (BLINDADA CONTRA NaN)
 @st.cache_data(ttl=300, show_spinner=False)
@@ -108,77 +104,68 @@ def buscar_cotacao_b3(ticker):
     pass
   return None
 
-
 def extrair_nota_bb(arquivo_pdf):
   texto = ""
   with pdfplumber.open(arquivo_pdf) as pdf:
     for page in pdf.pages:
       txt_p = page.extract_text() or ""
+      txt_p = re.sub(
+          r"Página\s+\d+\s+de\s+\d+", "", txt_p, flags=re.IGNORECASE
+      )
       texto += txt_p + "\n"
 
-     # A) RELATÓRIO ANUAL CONSOLIDADO DA B3 (CORRIGIDO PARA B3SA3 E QUEBRAS DE LINHA)
-    if "Relatório anual consolidado" in texto and "Posição" in texto:
-      texto_posicao = texto.split("Proventos recebidos")[0]
-      ano_m = re.search(r"Data:\s*(\d{4})", texto_posicao)
-      data_pos = f"31/12/{ano_m.group(1)}" if ano_m else "31/12/2025"
+  # A) RELATÓRIO ANUAL CONSOLIDADO DA B3
+  if "Relatório anual consolidado" in texto and "Posição" in texto:
+    texto_posicao = texto.split("Proventos recebidos")[0]
+    ano_m = re.search(r"Data:\s*(\d{4})", texto_posicao)
+    data_pos = f"31/12/{ano_m.group(1)}" if ano_m else "31/12/2025"
 
-      consolidado = {}
-      # Reconhece tickers padrão (ex: AURE3, BBDC3, BTLG11) E tickers com número no meio (ex: B3SA3)
-      padrao_ticker = r"\b([A-Z0-9]{4}\d{1,2})\s*[-–]"
-      partes = re.split(rf"(?={padrao_ticker})", texto_posicao)
+    consolidado = {}
+    # Aceita tanto tickers só de letras (AZZA3) quanto com número no meio (B3SA3)
+    partes = re.split(r"(?=\b[A-Z0-9]{4}\d{1,2}\s*[-–])", texto_posicao)
 
-      for bloco in partes:
-        ticker_m = re.match(rf"^\s*{padrao_ticker}", bloco.strip())
-        if not ticker_m:
-          continue
-        ticker = ticker_m.group(1).upper()
+    for bloco in partes:
+      ticker_m = re.match(r"^\s*([A-Z0-9]{4}\d{1,2})\s*[-–]", bloco.strip())
+      if not ticker_m:
+        continue
+      ticker = ticker_m.group(1).upper()
 
-        # Remove o ticker e o nome da empresa (até a palavra ON, PN, PNA, PNB, UNT, CI ou DRN)
-        resto = re.sub(rf"^\s*{padrao_ticker}.*?\b", "", bloco.strip(), count=1)
-        resto = re.split(
-            r"(?:Total|Posição\s*-|As informações|Empréstimos|Garantias)", resto
-        )[0]
+      resto = re.sub(r"^\s*[A-Z0-9]{4}\d{1,2}\s*[-–]", "", bloco.strip())
+      resto = re.split(
+          r"(?:Total|Posição\s*-|As informações|Empréstimos|Garantias)", resto
+      )[0]
 
-        # Remove "AZZAS 2154" ou números do nome da empresa antes da corretora
-        resto_limpo = re.sub(r"^.*?\b(?:BB BANCO|XP INVESTIMENTOS)", "", resto)
-        if resto_limpo == resto:
-          resto_limpo = resto
+      precos = re.findall(r"\b\d{1,3}(?:\.\d{3})*,\d{2}\b", resto)
+      inteiros = re.findall(
+          r"(?<![A-Z0-9,.])\b(\d{1,6})\b(?![A-Z0-9,.])", resto
+      )
 
-        # Pega os valores com R$ (Preço de fechamento é o primeiro, Valor atualizado é o segundo)
-        precos = re.findall(r"R\$\s*(\d{1,3}(?:\.\d{3})*,\d{2})", resto_limpo)
-        # Pega o número inteiro isolado que representa a Quantidade (sempre vem ANTES do primeiro "R$")
-        antes_rs = resto_limpo.split("R$")[0] if "R$" in resto_limpo else ""
-        inteiros = re.findall(
-            r"(?<![A-Z0-9,.])\b(\d{1,6})\b(?![A-Z0-9,.])", antes_rs
-        )
+      if precos and inteiros:
+        qtd = int(inteiros[-1])
+        preco = limpar_numero(precos[0])
 
-        if precos and inteiros:
-          qtd = int(inteiros[-1])
-          preco = limpar_numero(precos[0])
+        if qtd > 0 and preco > 0:
+          if ticker not in consolidado:
+            consolidado[ticker] = {"Qtd": 0, "Volume": 0.0}
+          consolidado[ticker]["Qtd"] += qtd
+          consolidado[ticker]["Volume"] += qtd * preco
 
-          if qtd > 0 and preco > 0:
-            if ticker not in consolidado:
-              consolidado[ticker] = {"Qtd": 0, "Volume": 0.0}
-            consolidado[ticker]["Qtd"] += qtd
-            consolidado[ticker]["Volume"] += qtd * preco
-
-      return [
-          {
-              "Data": data_pos,
-              "Tipo": "C",
-              "Ticker": t,
-              "Classe": classificar_ativo(t),
-              "Quantidade": info["Qtd"],
-              "Preco": (
-                  round(info["Volume"] / info["Qtd"], 4)
-                  if info["Qtd"] > 0
-                  else 0.0
-              ),
-              "Taxas": 0.0,
-          }
-          for t, info in consolidado.items()
-      ]
-
+    return [
+        {
+            "Data": data_pos,
+            "Tipo": "C",
+            "Ticker": t,
+            "Classe": classificar_ativo(t),
+            "Quantidade": info["Qtd"],
+            "Preco": (
+                round(info["Volume"] / info["Qtd"], 4)
+                if info["Qtd"] > 0
+                else 0.0
+            ),
+            "Taxas": 0.0,
+        }
+        for t, info in consolidado.items()
+    ]
 
   # B) DETALHAMENTO DE ORDEM DO BB INVESTIMENTOS
   ordens = []
@@ -246,7 +233,6 @@ def extrair_nota_bb(arquivo_pdf):
     total_op = float(match.group(6).replace(".", "").replace(",", "."))
     ticker = identificar_ticker(especificacao)
 
-    # Agrupa por (Data, Tipo, Ticker) somando quantidades e calculando preço médio ponderado
     chave = (data_pregao, tipo, ticker)
     if chave not in agrupado:
       agrupado[chave] = {
@@ -283,15 +269,10 @@ def extrair_nota_bb(arquivo_pdf):
 
   return ordens
 
-
 # 4. UPLOAD DE NOTAS, ORDENS OU RELATÓRIO B3 (PDF)
 with st.expander(
     "📥 Importar Nota de Corretagem, Ordem ou Relatório B3 (PDF)", expanded=False
 ):
-  ignorar_2025 = st.checkbox(
-      "Ignorar notas com data até 31/12/2025 (já incluídas na posição inicial)",
-      value=True,
-  )
   arquivos = st.file_uploader(
       "Selecione um ou mais PDFs", type="pdf", accept_multiple_files=True
   )
@@ -308,11 +289,11 @@ with st.expander(
     contagem_existente = Counter(
         (
             r[0].strip(),
-            r[1].strip(),
-            r[2].strip(),
-            str(r[4]).strip(),
-            str(r[5]).strip(),
-            str(r[6]).strip(),
+            r[1].strip().upper(),
+            r[2].strip().upper(),
+            int(limpar_numero(r[4])),
+            f"{limpar_numero(r[5]):.2f}",
+            f"{limpar_numero(r[6]):.2f}",
         )
         for r in existentes[1:]
         if len(r) >= 7
@@ -325,24 +306,13 @@ with st.expander(
     for arq in arquivos:
       ops = extrair_nota_bb(arq)
       for op in ops:
-        # Trava para não duplicar operações de 2025 caso não seja o relatório de 31/12/2025
-        dt_op = pd.to_datetime(op["Data"], format="%d/%m/%Y", errors="coerce")
-        if (
-            ignorar_2025
-            and pd.notna(dt_op)
-            and dt_op <= pd.Timestamp("2025-12-31")
-            and op["Taxas"] > 0
-        ):
-          ignoradas += 1
-          continue
-
         chave = (
             op["Data"].strip(),
-            op["Tipo"].strip(),
-            op["Ticker"].strip(),
-            str(op["Quantidade"]).strip(),
-            formatar_br(op["Preco"]),
-            formatar_br(op["Taxas"]),
+            op["Tipo"].strip().upper(),
+            op["Ticker"].strip().upper(),
+            int(op["Quantidade"]),
+            f"{op['Preco']:.2f}",
+            f"{op['Taxas']:.2f}",
         )
         contagem_lote[chave] += 1
         if contagem_lote[chave] > contagem_existente[chave]:
@@ -367,19 +337,19 @@ with st.expander(
         )
         if ignoradas > 0:
           st.info(
-              f"{ignoradas} ordem(ns) repetida(s) ou anteriores a 2026 foram"
-              " ignoradas."
+              f"{ignoradas} ordem(ns) repetida(s) foram ignoradas"
+              " automaticamente."
           )
         st.rerun()
       except gspread.exceptions.APIError as e:
         st.error(f"Erro ao gravar no Google Sheets: {e.response.text}")
     elif ignoradas > 0:
-      st.warning(
-          "Todas as ordens deste PDF já estavam cadastradas ou eram anteriores"
-          " a 2026!"
-      )
+      st.warning("Todas as ordens deste PDF já estavam cadastradas na planilha!")
     else:
-      st.warning("Nenhuma ordem identificada no PDF.")
+      st.warning(
+          "Nenhuma ordem identificada. Verifique se o PDF é uma nota padrão,"
+          " ordem do BB ou relatório da B3."
+      )
 
 # 4.1 AUDITORIA E EXCLUSÃO DE LINHAS ERRADAS (EM LOTE - 1 REQUISIÇÃO)
 with st.expander("🛠️ Auditar e Excluir Linhas da Planilha", expanded=False):
@@ -475,7 +445,6 @@ with st.expander("🛠️ Auditar e Excluir Linhas da Planilha", expanded=False)
           st.error(f"Erro da API do Google: {e.response.text}")
   else:
     st.info("Nenhuma linha cadastrada para auditar.")
-
 
 # 5. CARREGAR HISTÓRICO E CALCULAR CARTEIRA + COTAÇÕES
 linhas_brutas = sheet.get_all_values(value_render_option="FORMATTED_VALUE")
@@ -742,7 +711,6 @@ st.subheader("💸 Proventos (Recebidos e a Receber)")
 
 COLUNAS_PROVENTOS = ["Data", "Ticker", "Tipo", "Status", "Valor_Liquido"]
 
-
 @st.cache_resource
 def conectar_aba_proventos():
   try:
@@ -751,7 +719,6 @@ def conectar_aba_proventos():
     aba = planilha_gs.add_worksheet(title="Proventos", rows="2000", cols="6")
     aba.append_row(COLUNAS_PROVENTOS)
     return aba
-
 
 sheet_prov = conectar_aba_proventos()
 
@@ -829,7 +796,7 @@ with st.expander(
         if not produto or produto.lower() == "nan":
           continue
 
-        ticker_m = re.search(r"\b([A-Z]{4}\d{1,2})\b", produto.upper())
+        ticker_m = re.search(r"\b([A-Z0-9]{4}\d{1,2})\b", produto.upper())
         ticker = (
             ticker_m.group(1)
             if ticker_m
@@ -862,7 +829,7 @@ with st.expander(
       if novos_prov:
         try:
           sheet_prov.append_rows(novos_prov, value_input_option="RAW")
-          st.success(f"{len(novas_prov)} provento(s) novo(s) importado(s)!")
+          st.success(f"{len(novos_prov)} provento(s) novo(s) importado(s)!")
           if ignorados_p > 0:
             st.info(
                 f"{ignorados_p} provento(s) já cadastrado(s) foram ignorados."

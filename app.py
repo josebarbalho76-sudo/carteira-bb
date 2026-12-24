@@ -81,21 +81,29 @@ def limpar_numero(valor):
 def formatar_br(numero):
     return f"{numero:.2f}".replace(".", ",")
 
+import math
+
 # 3. BUSCA DE COTAÇÃO ATUAL NA B3 (CACHE DE 5 MINUTOS)
 @st.cache_data(ttl=300, show_spinner=False)
 def buscar_cotacao_b3(ticker):
     symbol = f"{ticker.strip().upper()}.SA"
     try:
         ativo = yf.Ticker(symbol)
+        # 1ª tentativa: fast_info
         preco = ativo.fast_info.get("last_price")
-        if preco and preco > 0:
+        if preco is not None and not math.isnan(float(preco)) and float(preco) > 0:
             return float(preco)
-        hist = ativo.history(period="5d")
+
+        # 2ª tentativa: histórico de 5 dias (removendo linhas com NaN)
+        hist = ativo.history(period="5d")["Close"].dropna()
         if not hist.empty:
-            return float(hist["Close"].iloc[-1])
+            ultimo = float(hist.iloc[-1])
+            if not math.isnan(ultimo) and ultimo > 0:
+                return ultimo
     except Exception:
         pass
     return None
+
 
 def extrair_nota_bb(arquivo_pdf):
     texto = ""
@@ -334,7 +342,8 @@ if dados:
                 custo = info["Custo_Total"]
                 total_investido_geral += custo
 
-                if cotacao is not None:
+                    if cotacao is not None and not math.isnan(cotacao):
+
                     saldo_atual = info["Qtd"] * cotacao
                     lucro_aberto = saldo_atual - custo
                     pct_aberto = (lucro_aberto / custo) * 100 if custo > 0 else 0.0

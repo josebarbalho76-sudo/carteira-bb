@@ -456,3 +456,50 @@ if len(dados_prov) > 1:
 else:
     st.info("Nenhum provento cadastrado. Exporte o CSV ou Excel da B3 e importe acima.")
 
+# Exibição dos Gráficos e Resumo de Proventos
+dados_prov = sheet_prov.get_all_values(value_render_option="FORMATTED_VALUE")
+if len(dados_prov) > 1:
+    cabecalho = [c.strip() for c in dados_prov[0]]
+    if set(COLUNAS_PROVENTOS).issubset(set(cabecalho)):
+        df_p = pd.DataFrame(dados_prov[1:], columns=cabecalho)
+        df_p["Valor"] = df_p["Valor_Liquido"].apply(limpar_numero)
+        df_p["Data_dt"] = pd.to_datetime(df_p["Data"], format="%d/%m/%Y", errors="coerce")
+        df_p = df_p.dropna(subset=["Data_dt"]).sort_values("Data_dt")
+        df_p["Ano"] = df_p["Data_dt"].dt.year.astype(int)
+        df_p["Mes_Ano"] = df_p["Data_dt"].dt.to_period("M").astype(str)
+
+        # Seletor de Ano
+        anos_disponiveis = ["Todos"] + sorted(df_p["Ano"].unique().tolist(), reverse=True)
+        ano_selecionado = st.selectbox("📅 Filtrar por Ano:", anos_disponiveis)
+
+        if ano_selecionado != "Todos":
+            df_filtrado = df_p[df_p["Ano"] == ano_selecionado]
+        else:
+            df_filtrado = df_p
+
+        recebido = df_filtrado[df_filtrado["Status"] == "Recebido"]["Valor"].sum()
+        a_receber = df_filtrado[df_filtrado["Status"] == "A Receber"]["Valor"].sum()
+
+        c1, c2 = st.columns(2)
+        c1.metric("Total Recebido", f"R$ {recebido:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
+        c2.metric("Provisionado (A Receber)", f"R$ {a_receber:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
+
+        tab1, tab2, tab3 = st.tabs(["📅 Evolução Mensal", "🏢 Top Ativos", "📋 Extrato Detalhado"])
+        with tab1:
+            graf_mes = df_filtrado.pivot_table(
+                index="Mes_Ano", columns="Status", values="Valor", aggfunc="sum", fill_value=0
+            ).sort_index()
+            st.bar_chart(graf_mes)
+        with tab2:
+            graf_ativo = df_filtrado.groupby("Ticker")["Valor"].sum().sort_values(ascending=False).head(15)
+            st.bar_chart(graf_ativo)
+        with tab3:
+            df_exibir = df_filtrado[["Data", "Ticker", "Tipo", "Status", "Valor_Liquido"]].sort_values(
+                by="Data", key=lambda s: pd.to_datetime(s, format="%d/%m/%Y"), ascending=False
+            )
+            st.dataframe(df_exibir, width="stretch", hide_index=True)
+    else:
+        st.warning(f"Cabeçalho da aba 'Proventos' inválido ({cabecalho}). Reimporte o arquivo acima para corrigir automaticamente.")
+else:
+    st.info("Nenhum provento cadastrado. Exporte o CSV ou Excel da B3 e importe acima.")
+

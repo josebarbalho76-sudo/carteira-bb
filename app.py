@@ -105,24 +105,39 @@ def extrair_nota_bb(arquivo_pdf):
 
     # 1. RELATÓRIO ANUAL CONSOLIDADO DA B3 (POSIÇÃO EM 31/12)
     if "Relatório anual consolidado" in texto and "Posição" in texto:
-        texto_posicao = texto.split("Proventos recebidos")[0]
-        ano_m = re.search(r'Data:\s*(\d{4})', texto_posicao)
+        ano_m = re.search(r'Data:\s*(\d{4})', texto)
         data_pos = f"31/12/{ano_m.group(1)}" if ano_m else "31/12/2025"
 
         consolidado = {}
-        for linha in texto_posicao.splitlines():
-            m = re.match(
-                r'^\s*([A-Z]{4}\d{1,2})\s*-\s*.+?\s+(\d+(?:\.\d{3})*)\s+R\$\s*([\d.,]+)\s+R\$\s*([\d.,]+)\s*$',
-                linha.strip()
-            )
-            if m:
-                ticker = m.group(1).strip().upper()
-                qtd = int(m.group(2).replace(".", ""))
-                preco = limpar_numero(m.group(3))
-                if qtd > 0 and preco > 0:
-                    if ticker not in consolidado:
-                        consolidado[ticker] = {"Qtd": 0, "Preco": preco}
-                    consolidado[ticker]["Qtd"] += qtd
+        with pdfplumber.open(arquivo_pdf) as pdf:
+            for page in pdf.pages:
+                texto_pag = page.extract_text() or ""
+                if "Proventos recebidos" in texto_pag and "Posição" not in texto_pag:
+                    break
+
+                for tabela in page.extract_tables() or []:
+                    for linha in tabela:
+                        if not linha or len(linha) < 5:
+                            continue
+                        celulas = [str(c or "").replace("\n", " ").strip() for c in linha]
+                        prod = celulas[0]
+                        ticker_m = re.match(r'^([A-Z]{4}\d{1,2})\b', prod.upper())
+                        if not ticker_m:
+                            continue
+
+                        ticker = ticker_m.group(1)
+                        qtd = 0
+                        preco = 0.0
+                        for cel in celulas[1:]:
+                            if re.fullmatch(r'\d+(?:\.\d{3})*', cel):
+                                qtd = int(cel.replace(".", ""))
+                            elif "R$" in cel and preco == 0.0:
+                                preco = limpar_numero(cel)
+
+                        if qtd > 0 and preco > 0:
+                            if ticker not in consolidado:
+                                consolidado[ticker] = {"Qtd": 0, "Preco": preco}
+                            consolidado[ticker]["Qtd"] += qtd
 
         return [
             {

@@ -42,6 +42,7 @@ MAPA_TICKERS = {
     "BRADESCO": "BBDC3",
     "CEMIG": "CMIG4",
     "HEDGE BRASIL": "HGBS11",
+    "HEDGEBS": "HGBS11",
     "JMBI": "JMBI11",
     "MOVIDA": "MOVI3",
     "PETROBRAS": "PETR4",
@@ -50,6 +51,7 @@ MAPA_TICKERS = {
     "IFRI": "IFRI11",
     "DIVS": "DIVS11",
     "BODB": "BODB11",
+    "BCNA": "BODB11",
     "B3": "B3SA3",
 }
 
@@ -106,6 +108,7 @@ def buscar_cotacao_b3(ticker):
 
 def extrair_nota_bb(arquivo_pdf):
   texto = ""
+  paginas_words = []
   with pdfplumber.open(arquivo_pdf) as pdf:
     for page in pdf.pages:
       txt_p = page.extract_text() or ""
@@ -113,6 +116,7 @@ def extrair_nota_bb(arquivo_pdf):
           r"Página\s+\d+\s+de\s+\d+", "", txt_p, flags=re.IGNORECASE
       )
       texto += txt_p + "\n"
+      paginas_words.append(page.extract_words(keep_blank_chars=False))
 
   # A) RELATÓRIO ANUAL CONSOLIDADO DA B3
   if "Relatório anual consolidado" in texto and "Posição" in texto:
@@ -121,7 +125,6 @@ def extrair_nota_bb(arquivo_pdf):
     data_pos = f"31/12/{ano_m.group(1)}" if ano_m else "31/12/2025"
 
     consolidado = {}
-    # Aceita tanto tickers só de letras (AZZA3) quanto com número no meio (B3SA3)
     partes = re.split(r"(?=\b[A-Z0-9]{4}\d{1,2}\s*[-–])", texto_posicao)
 
     for bloco in partes:
@@ -202,7 +205,7 @@ def extrair_nota_bb(arquivo_pdf):
       })
     return ordens
 
-  # C) NOTA DE CORRETAGEM PADRÃO SINACOR / BB (CONSOLIDADA COM PREÇO MÉDIO PONDERADO)
+  # C) NOTA DE CORRETAGEM PADRÃO SINACOR / BB (LEITURA EXATA POR COORDENADAS X/Y)
   data_match = re.search(
       r"Data pregão\s+(\d{2}/\d{2}/\d{4})", texto, re.IGNORECASE
   )
@@ -213,38 +216,76 @@ def extrair_nota_bb(arquivo_pdf):
   taxas = 0.0
   for termo in [
       r"Taxa de liquidação\s+([\d.,]+)",
+      r"Taxa de Registro\s+([\d.,]+)",
       r"Emolumentos\s+([\d.,]+)",
       r"Corretagem\s+([\d.,]+)",
+      r"I\.R\.R\.F\.\s*S/\s*OPERA[ÇC][ÕO]ES.*?([\d.,]+)\s+[DC]",
   ]:
     m = re.search(termo, texto, re.IGNORECASE)
     if m:
       taxas += float(m.group(1).replace(".", "").replace(",", "."))
 
-  padrao_ordem = re.compile(
-      r"1-BOVESPA\s+(?:([CV])\s+(?:VISTA|FRACIONARIO)|(?:VISTA|FRACIONARIO)\s+([CV]))\s+(.+?)\s+(\d+)\s+([\d.,]+)\s+([\d.,]+)\s+[DC]"
-  )
-
   agrupado = {}
-  for match in padrao_ordem.finditer(texto):
-    tipo = match.group(1) or match.group(2)
-    especificacao = match.group(3).strip()
-    qtd = int(match.group(4))
-    preco = float(match.group(5).replace(".", "").replace(",", "."))
-    total_op = float(match.group(6).replace(".", "").replace(",", "."))
-    ticker = identificar_ticker(especificacao)
 
-    chave = (data_pregao, tipo, ticker)
-    if chave not in agrupado:
-      agrupado[chave] = {
-          "Data": data_pregao,
-          "Tipo": tipo,
-          "Ticker": ticker,
-          "Classe": classificar_ativo(ticker),
-          "Quantidade": 0,
-          "Volume": 0.0,
-      }
-    agrupado[chave]["Quantidade"] += qtd
-    agrupado[chave]["Volume"] += total_op
+  for words in paginas_words:
+    # Agrupa palavras que estão na mesma linha horizontal (tolerância de 3.5 pts no eixo Y)
+    linhas_y = []
+    for w in sorted(words, key=lambda item: (round(item["top"], 1), item["x0"])):
+      colocada = False
+      for grupo in linhas_y:
+        if abs(grupo[0]["top"] - w["top"]) <= 3.5:
+          grupo.append(w)
+          colocada = True
+          break
+      if not colocada:
+        linhas_y.append([w])
+
+    for grupo in linhas_y:
+      # Ordena da esquerda para a direita pela coordenada X real da página
+      grupo_ord = sorted(grupo, key=lambda item: item["x0"])
+      tokens = [w["text"].strip() for w in grupo_ord]
+      linha_str = " ".join(tokens)
+
+      # Identifica linhas da tabela de negócios (contêm BOVESPA e VISTA/FRACIONARIO e terminam em D ou C)
+      if (
+          "BOVESPA" in linha_str
+          and ("VISTA" in linha_str or "FRACIONARIO" in linha_str)
+          and tokens[-1] in ("D", "C")
+      ):
+        # C/V é o token 'C' ou 'V' que aparece antes de VISTA/FRACIONARIO
+        idx_mercado = next(
+            (i for i, t in enumerate(tokens) if t in ("VISTA", "FRACIONARIO")),
+            -1,
+        )
+        tipo = next(
+            (t for t in tokens[:idx_mercado] if t in ("C", "V")), None
+        )
+
+        # Os 3 tokens imediatamente antes do D/C final são: Quantidade, Preço, Valor Operação
+        if tipo and len(tokens) >= idx_mercado + 5:
+          qtd_str = tokens[-4].replace(".", "")
+          preco_str = tokens[-3]
+          vol_str = tokens[-2]
+          especificacao = " ".join(tokens[idx_mercado + 1 : -4])
+
+          if qtd_str.isdigit():
+            qtd = int(qtd_str)
+            preco = limpar_numero(preco_str)
+            total_op = limpar_numero(vol_str)
+            ticker = identificar_ticker(especificacao)
+
+            chave = (data_pregao, tipo, ticker)
+            if chave not in agrupado:
+              agrupado[chave] = {
+                  "Data": data_pregao,
+                  "Tipo": tipo,
+                  "Ticker": ticker,
+                  "Classe": classificar_ativo(ticker),
+                  "Quantidade": 0,
+                  "Volume": 0.0,
+              }
+            agrupado[chave]["Quantidade"] += qtd
+            agrupado[chave]["Volume"] += total_op
 
   ordens = []
   volume_total = sum(item["Volume"] for item in agrupado.values())
@@ -273,6 +314,9 @@ def extrair_nota_bb(arquivo_pdf):
 with st.expander(
     "📥 Importar Nota de Corretagem, Ordem ou Relatório B3 (PDF)", expanded=False
 ):
+  ignorar_2025 = st.checkbox(
+      "Ignorar notas de corretagem com data até 31/12/2025", value=True
+  )
   arquivos = st.file_uploader(
       "Selecione um ou mais PDFs", type="pdf", accept_multiple_files=True
   )
@@ -306,6 +350,16 @@ with st.expander(
     for arq in arquivos:
       ops = extrair_nota_bb(arq)
       for op in ops:
+        dt_op = pd.to_datetime(op["Data"], format="%d/%m/%Y", errors="coerce")
+        if (
+            ignorar_2025
+            and pd.notna(dt_op)
+            and dt_op <= pd.Timestamp("2025-12-31")
+            and op["Taxas"] > 0
+        ):
+          ignoradas += 1
+          continue
+
         chave = (
             op["Data"].strip(),
             op["Tipo"].strip().upper(),
@@ -337,14 +391,16 @@ with st.expander(
         )
         if ignoradas > 0:
           st.info(
-              f"{ignoradas} ordem(ns) repetida(s) foram ignoradas"
+              f"{ignoradas} ordem(ns) repetida(s) ou de 2025 foram ignoradas"
               " automaticamente."
           )
         st.rerun()
       except gspread.exceptions.APIError as e:
         st.error(f"Erro ao gravar no Google Sheets: {e.response.text}")
     elif ignoradas > 0:
-      st.warning("Todas as ordens deste PDF já estavam cadastradas na planilha!")
+      st.warning(
+          "Todas as ordens deste PDF já estavam cadastradas ou eram de 2025!"
+      )
     else:
       st.warning(
           "Nenhuma ordem identificada. Verifique se o PDF é uma nota padrão,"

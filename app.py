@@ -367,20 +367,22 @@ with st.expander(
     else:
       st.warning("Nenhuma ordem identificada no PDF.")
 
-# 4.1 AUDITORIA E EXCLUSÃO DE LINHAS ERRADAS
+# 4.1 AUDITORIA E EXCLUSÃO DE LINHAS ERRADAS (EM LOTE - 1 REQUISIÇÃO)
 with st.expander("🛠️ Auditar e Excluir Linhas da Planilha", expanded=False):
   linhas_aud = sheet.get_all_values(value_render_option="FORMATTED_VALUE")
   if len(linhas_aud) > 1:
-    # Filtro rápido por ticker para achar o erro
+    cabecalho_aud = linhas_aud[0]
+    registros_aud = linhas_aud[1:]
+
     tickers_unicos = sorted(
-        list(set(r[2].strip() for r in linhas_aud[1:] if len(r) >= 3))
+        list(set(r[2].strip() for r in registros_aud if len(r) >= 3))
     )
     filtro_t = st.selectbox(
         "Filtrar lançamentos por Ativo:", ["Todos"] + tickers_unicos
     )
 
     opcoes_exclusao = {}
-    for idx, r in enumerate(linhas_aud[1:], start=2):
+    for idx, r in enumerate(registros_aud, start=2):
       if len(r) >= 7:
         if filtro_t == "Todos" or r[2].strip() == filtro_t:
           label = (
@@ -393,30 +395,72 @@ with st.expander("🛠️ Auditar e Excluir Linhas da Planilha", expanded=False)
         "Selecione as linhas incorretas para apagar:",
         list(opcoes_exclusao.keys()),
     )
-    col_del1, col_del2 = st.columns(2)
+    col_del1, col_del2, col_del3 = st.columns(3)
+
     with col_del1:
       if selecionadas and st.button(
-          "🗑️ Excluir Linhas Selecionadas", type="primary"
+          "🗑️ Excluir Selecionadas", type="primary"
       ):
-        for label in sorted(
-            selecionadas, key=lambda x: opcoes_exclusao[x], reverse=True
-        ):
-          sheet.delete_rows(opcoes_exclusao[label])
-        st.success(f"{len(selecionadas)} linha(s) excluída(s)!")
-        st.rerun()
+        try:
+          indices_apagar = {opcoes_exclusao[label] for label in selecionadas}
+          novas_linhas_filtradas = [cabecalho_aud] + [
+              r
+              for idx, r in enumerate(registros_aud, start=2)
+              if idx not in indices_apagar
+          ]
+          sheet.clear()
+          sheet.update(
+              novas_linhas_filtradas,
+              range_name="A1",
+              value_input_option="RAW",
+          )
+          st.success(f"{len(selecionadas)} linha(s) excluída(s)!")
+          st.rerun()
+        except gspread.exceptions.APIError as e:
+          st.error(f"Erro da API do Google: {e.response.text}")
+
     with col_del2:
-      if st.button("🧹 Limpar Tudo Após 31/12/2025 (Manter Posição Inicial)"):
-        linhas_para_apagar = [
-            idx
-            for idx, r in enumerate(linhas_aud[1:], start=2)
-            if len(r) >= 1 and r[0].strip() != "31/12/2025"
-        ]
-        for idx in sorted(linhas_para_apagar, reverse=True):
-          sheet.delete_rows(idx)
-        st.success(
-            "Lançamentos de 2026 removidos! Posição de 31/12/2025 mantida."
-        )
-        st.rerun()
+      if st.button("🧹 Limpar Só 2026"):
+        try:
+          somente_2025 = [cabecalho_aud] + [
+              r
+              for r in registros_aud
+              if len(r) >= 1 and r[0].strip() == "31/12/2025"
+          ]
+          sheet.clear()
+          sheet.update(
+              somente_2025, range_name="A1", value_input_option="RAW"
+          )
+          st.success(
+              "Lançamentos de 2026 removidos! Posição de 31/12/2025 mantida."
+          )
+          st.rerun()
+        except gspread.exceptions.APIError as e:
+          st.error(f"Erro da API do Google: {e.response.text}")
+
+    with col_del3:
+      if st.button("⚠️ Zerar Aba Ordens"):
+        try:
+          sheet.clear()
+          sheet.update(
+              [[
+                  "Data",
+                  "Tipo",
+                  "Ticker",
+                  "Classe",
+                  "Quantidade",
+                  "Preco",
+                  "Taxas",
+              ]],
+              range_name="A1",
+              value_input_option="RAW",
+          )
+          st.success("Planilha zerada!")
+          st.rerun()
+        except gspread.exceptions.APIError as e:
+          st.error(f"Erro da API do Google: {e.response.text}")
+  else:
+    st.info("Nenhuma linha cadastrada para auditar.")
 
 
 # 5. CARREGAR HISTÓRICO E CALCULAR CARTEIRA + COTAÇÕES

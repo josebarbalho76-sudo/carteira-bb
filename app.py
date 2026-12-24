@@ -63,6 +63,8 @@ def identificar_ticker(descricao):
 def classificar_ativo(ticker):
     if ticker.endswith("11"):
         return "FII / FI-Infra"
+    if ticker.endswith(("32", "33", "34", "35")):
+        return "BDR"
     return "Ação"
 
 def limpar_numero(valor):
@@ -101,8 +103,42 @@ def extrair_nota_bb(arquivo_pdf):
         for page in pdf.pages:
             texto += (page.extract_text() or "") + "\n"
 
-    ordens = []
+    # 1. RELATÓRIO ANUAL CONSOLIDADO DA B3 (POSIÇÃO EM 31/12)
+    if "Relatório anual consolidado" in texto and "Posição" in texto:
+        texto_posicao = texto.split("Proventos recebidos")[0]
+        ano_m = re.search(r'Data:\s*(\d{4})', texto_posicao)
+        data_pos = f"31/12/{ano_m.group(1)}" if ano_m else "31/12/2025"
 
+        consolidado = {}
+        for linha in texto_posicao.splitlines():
+            m = re.match(
+                r'^\s*([A-Z]{4}\d{1,2})\s*-\s*.+?\s+(\d+(?:\.\d{3})*)\s+R\$\s*([\d.,]+)\s+R\$\s*([\d.,]+)\s*$',
+                linha.strip()
+            )
+            if m:
+                ticker = m.group(1).strip().upper()
+                qtd = int(m.group(2).replace(".", ""))
+                preco = limpar_numero(m.group(3))
+                if qtd > 0 and preco > 0:
+                    if ticker not in consolidado:
+                        consolidado[ticker] = {"Qtd": 0, "Preco": preco}
+                    consolidado[ticker]["Qtd"] += qtd
+
+        return [
+            {
+                "Data": data_pos,
+                "Tipo": "C",
+                "Ticker": t,
+                "Classe": classificar_ativo(t),
+                "Quantidade": info["Qtd"],
+                "Preco": info["Preco"],
+                "Taxas": 0.0
+            }
+            for t, info in consolidado.items()
+        ]
+
+    # 2. DETALHAMENTO DE ORDEM DO BB INVESTIMENTOS
+    ordens = []
     if "Detalhamento Ordem" in texto:
         ativo_m = re.search(r'Ativo:\s*([A-Z0-9]+)', texto)
         op_m = re.search(r'Operação:\s*(Compra|Venda)', texto, re.IGNORECASE)
@@ -110,7 +146,6 @@ def extrair_nota_bb(arquivo_pdf):
         qtd_m = re.search(r'Qtd negociada:\s*(\d+)', texto)
         preco_m = re.search(r'Preço\s+([\d.,]+)', texto)
         taxa_m = re.search(r'Valor\s+([\d.,]+)', texto)
-
         if ativo_m and op_m and qtd_m and preco_m and int(qtd_m.group(1)) > 0:
             ticker = ativo_m.group(1).strip().upper()
             tipo = "C" if op_m.group(1).lower() == "compra" else "V"
@@ -118,7 +153,6 @@ def extrair_nota_bb(arquivo_pdf):
             qtd = int(qtd_m.group(1))
             preco = float(preco_m.group(1).replace('.', '').replace(',', '.'))
             taxa = float(taxa_m.group(1).replace('.', '').replace(',', '.')) if taxa_m else 0.0
-
             ordens.append({
                 "Data": data_pregao,
                 "Tipo": tipo,
@@ -130,6 +164,7 @@ def extrair_nota_bb(arquivo_pdf):
             })
         return ordens
 
+    # 3. NOTA DE CORRETAGEM PADRÃO SINACOR / BB
     data_match = re.search(r'Data pregão\s+(\d{2}/\d{2}/\d{4})', texto, re.IGNORECASE)
     if not data_match:
         data_match = re.search(r'(\d{2}/\d{2}/\d{4})', texto)
@@ -142,7 +177,6 @@ def extrair_nota_bb(arquivo_pdf):
             taxas += float(m.group(1).replace('.', '').replace(',', '.'))
 
     padrao_ordem = re.compile(r'1-BOVESPA\s+([CV])\s+(?:VISTA|FRACIONARIO)\s+(.+?)\s+(\d+)\s+([\d.,]+)\s+([\d.,]+)\s+[DC]')
-    
     for match in padrao_ordem.finditer(texto):
         tipo = match.group(1)
         especificacao = match.group(2).strip()
@@ -163,8 +197,8 @@ def extrair_nota_bb(arquivo_pdf):
     volume_total = sum(o["Volume"] for o in ordens)
     for o in ordens:
         o["Taxas"] = round(taxas * (o["Volume"] / volume_total), 2) if volume_total > 0 else 0.0
-
     return ordens
+
 
 # 4. UPLOAD DE NOTAS OU DETALHAMENTO DE ORDENS
 with st.expander("📥 Importar Nota de Corretagem ou Ordem (PDF)", expanded=False):

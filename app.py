@@ -274,6 +274,10 @@ def extrair_nota_bb(arquivo_pdf):
 with st.expander(
     "📥 Importar Nota de Corretagem, Ordem ou Relatório B3 (PDF)", expanded=False
 ):
+  ignorar_2025 = st.checkbox(
+      "Ignorar notas com data até 31/12/2025 (já incluídas na posição inicial)",
+      value=True,
+  )
   arquivos = st.file_uploader(
       "Selecione um ou mais PDFs", type="pdf", accept_multiple_files=True
   )
@@ -307,6 +311,17 @@ with st.expander(
     for arq in arquivos:
       ops = extrair_nota_bb(arq)
       for op in ops:
+        # Trava para não duplicar operações de 2025 caso não seja o relatório de 31/12/2025
+        dt_op = pd.to_datetime(op["Data"], format="%d/%m/%Y", errors="coerce")
+        if (
+            ignorar_2025
+            and pd.notna(dt_op)
+            and dt_op <= pd.Timestamp("2025-12-31")
+            and op["Taxas"] > 0
+        ):
+          ignoradas += 1
+          continue
+
         chave = (
             op["Data"].strip(),
             op["Tipo"].strip(),
@@ -338,19 +353,71 @@ with st.expander(
         )
         if ignoradas > 0:
           st.info(
-              f"{ignoradas} ordem(ns) repetida(s) foram ignoradas"
-              " automaticamente."
+              f"{ignoradas} ordem(ns) repetida(s) ou anteriores a 2026 foram"
+              " ignoradas."
           )
         st.rerun()
       except gspread.exceptions.APIError as e:
         st.error(f"Erro ao gravar no Google Sheets: {e.response.text}")
     elif ignoradas > 0:
-      st.warning("Todas as ordens deste PDF já estavam cadastradas na planilha!")
-    else:
       st.warning(
-          "Nenhuma ordem identificada. Verifique se o PDF é uma nota padrão,"
-          " ordem do BB ou relatório da B3."
+          "Todas as ordens deste PDF já estavam cadastradas ou eram anteriores"
+          " a 2026!"
       )
+    else:
+      st.warning("Nenhuma ordem identificada no PDF.")
+
+# 4.1 AUDITORIA E EXCLUSÃO DE LINHAS ERRADAS
+with st.expander("🛠️ Auditar e Excluir Linhas da Planilha", expanded=False):
+  linhas_aud = sheet.get_all_values(value_render_option="FORMATTED_VALUE")
+  if len(linhas_aud) > 1:
+    # Filtro rápido por ticker para achar o erro
+    tickers_unicos = sorted(
+        list(set(r[2].strip() for r in linhas_aud[1:] if len(r) >= 3))
+    )
+    filtro_t = st.selectbox(
+        "Filtrar lançamentos por Ativo:", ["Todos"] + tickers_unicos
+    )
+
+    opcoes_exclusao = {}
+    for idx, r in enumerate(linhas_aud[1:], start=2):
+      if len(r) >= 7:
+        if filtro_t == "Todos" or r[2].strip() == filtro_t:
+          label = (
+              f"Linha {idx}: {r[0]} | {r[1]} | {r[2]} | Qtd: {r[4]} | Preço:"
+              f" R$ {r[5]} | Taxas: R$ {r[6]}"
+          )
+          opcoes_exclusao[label] = idx
+
+    selecionadas = st.multiselect(
+        "Selecione as linhas incorretas para apagar:",
+        list(opcoes_exclusao.keys()),
+    )
+    col_del1, col_del2 = st.columns(2)
+    with col_del1:
+      if selecionadas and st.button(
+          "🗑️ Excluir Linhas Selecionadas", type="primary"
+      ):
+        for label in sorted(
+            selecionadas, key=lambda x: opcoes_exclusao[x], reverse=True
+        ):
+          sheet.delete_rows(opcoes_exclusao[label])
+        st.success(f"{len(selecionadas)} linha(s) excluída(s)!")
+        st.rerun()
+    with col_del2:
+      if st.button("🧹 Limpar Tudo Após 31/12/2025 (Manter Posição Inicial)"):
+        linhas_para_apagar = [
+            idx
+            for idx, r in enumerate(linhas_aud[1:], start=2)
+            if len(r) >= 1 and r[0].strip() != "31/12/2025"
+        ]
+        for idx in sorted(linhas_para_apagar, reverse=True):
+          sheet.delete_rows(idx)
+        st.success(
+            "Lançamentos de 2026 removidos! Posição de 31/12/2025 mantida."
+        )
+        st.rerun()
+
 
 # 5. CARREGAR HISTÓRICO E CALCULAR CARTEIRA + COTAÇÕES
 linhas_brutas = sheet.get_all_values(value_render_option="FORMATTED_VALUE")

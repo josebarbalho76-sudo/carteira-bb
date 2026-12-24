@@ -105,39 +105,37 @@ def extrair_nota_bb(arquivo_pdf):
 
     # 1. RELATÓRIO ANUAL CONSOLIDADO DA B3 (POSIÇÃO EM 31/12)
     if "Relatório anual consolidado" in texto and "Posição" in texto:
-        ano_m = re.search(r'Data:\s*(\d{4})', texto)
+        texto_posicao = texto.split("Proventos recebidos")[0]
+        ano_m = re.search(r'Data:\s*(\d{4})', texto_posicao)
         data_pos = f"31/12/{ano_m.group(1)}" if ano_m else "31/12/2025"
 
+        # Remove cabeçalhos/rodapés repetidos das páginas para não atrapalhar os blocos
+        texto_limpo = re.sub(r'As informações disponíveis.*?\d+/10', '', texto_posicao, flags=re.DOTALL)
+        texto_limpo = re.sub(r'Relatório anual consolidado.*?(?:Atualizado|atualizado)', '', texto_limpo, flags=re.DOTALL)
+
+        # Divide o texto exatamente onde começa cada ativo (ex: AURE3 -, BTLG11 -, DISB34 -)
+        partes = re.split(r'(?=\b[A-Z]{4}\d{1,2}\s*-)', texto_limpo)
+
         consolidado = {}
-        with pdfplumber.open(arquivo_pdf) as pdf:
-            for page in pdf.pages:
-                texto_pag = page.extract_text() or ""
-                if "Proventos recebidos" in texto_pag and "Posição" not in texto_pag:
-                    break
+        for bloco in partes:
+            ticker_m = re.match(r'^\s*([A-Z]{4}\d{1,2})\s*-', bloco)
+            if not ticker_m:
+                continue
+            ticker = ticker_m.group(1).upper()
 
-                for tabela in page.extract_tables() or []:
-                    for linha in tabela:
-                        if not linha or len(linha) < 5:
-                            continue
-                        celulas = [str(c or "").replace("\n", " ").strip() for c in linha]
-                        prod = celulas[0]
-                        ticker_m = re.match(r'^([A-Z]{4}\d{1,2})\b', prod.upper())
-                        if not ticker_m:
-                            continue
+            # Captura todos os valores monetários do bloco (o 1º é Preço de fechamento, o 2º é Valor Atualizado)
+            valores_rs = re.findall(r'R\$\s*([\d.,]+)', bloco)
+            # Captura a quantidade isolada antes do primeiro R$
+            antes_rs = bloco.split("R$")[0] if "R$" in bloco else ""
+            qtds = re.findall(r'(?<!\d)(\d{1,6})(?!\d)', antes_rs)
 
-                        ticker = ticker_m.group(1)
-                        qtd = 0
-                        preco = 0.0
-                        for cel in celulas[1:]:
-                            if re.fullmatch(r'\d+(?:\.\d{3})*', cel):
-                                qtd = int(cel.replace(".", ""))
-                            elif "R$" in cel and preco == 0.0:
-                                preco = limpar_numero(cel)
-
-                        if qtd > 0 and preco > 0:
-                            if ticker not in consolidado:
-                                consolidado[ticker] = {"Qtd": 0, "Preco": preco}
-                            consolidado[ticker]["Qtd"] += qtd
+            if valores_rs and qtds:
+                qtd = int(qtds[-1])  # Último número inteiro antes do R$ é sempre a Quantidade
+                preco = limpar_numero(valores_rs[0])
+                if qtd > 0 and preco > 0:
+                    if ticker not in consolidado:
+                        consolidado[ticker] = {"Qtd": 0, "Preco": preco}
+                    consolidado[ticker]["Qtd"] += qtd
 
         return [
             {
@@ -151,6 +149,7 @@ def extrair_nota_bb(arquivo_pdf):
             }
             for t, info in consolidado.items()
         ]
+
 
     # 2. DETALHAMENTO DE ORDEM DO BB INVESTIMENTOS
     ordens = []

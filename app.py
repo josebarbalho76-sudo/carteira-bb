@@ -109,63 +109,41 @@ def extrair_nota_bb(arquivo_pdf):
             texto += txt_p + "\n"
             paginas_palavras.append((txt_p, page.extract_words()))
 
-    # A) RELATÓRIO ANUAL CONSOLIDADO DA B3 (DETECÇÃO AUTOMÁTICA DAS COLUNAS)
+    # A) RELATÓRIO ANUAL CONSOLIDADO DA B3 (USANDO LAYOUT VISUAL)
     if "Relatório anual consolidado" in texto and "Posição" in texto:
         ano_m = re.search(r'Data:\s*(\d{4})', texto)
         data_pos = f"31/12/{ano_m.group(1)}" if ano_m else "31/12/2025"
 
         consolidado = {}
-        for txt_p, palavras in paginas_palavras:
-            if "Proventos recebidos" in txt_p and "Posição" not in txt_p:
-                break
+        arquivo_pdf.seek(0)
+        with pdfplumber.open(arquivo_pdf) as pdf:
+            for page in pdf.pages:
+                txt_layout = page.extract_text(layout=True) or ""
+                if "Proventos recebidos" in txt_layout and "Posição" not in txt_layout:
+                    break
 
-            # Descobre a coordenada X exata dos cabeçalhos "Quantidade" e "Preço" nesta página
-            x_qtd = None
-            x_preco = None
-            for w in palavras:
-                t_low = w["text"].lower()
-                if "quantidade" in t_low:
-                    x_qtd = (w["x0"] + w["x1"]) / 2
-                elif "preço" in t_low or "preco" in t_low:
-                    x_preco = (w["x0"] + w["x1"]) / 2
+                for linha in txt_layout.splitlines():
+                    # Procura ticker no início da linha (com ou sem espaço antes do hífen)
+                    ticker_m = re.match(r'^\s*([A-Z]{4}\d{1,2})\s*-', linha.strip().upper())
+                    if not ticker_m:
+                        continue
+                    ticker = ticker_m.group(1)
 
-            # Se a página não tiver cabeçalho próprio (continuação), usa padrão da B3
-            if x_qtd is None:
-                x_qtd = 395.0
-            if x_preco is None:
-                x_preco = 475.0
+                    # Remove o ticker do início para não confundir o "11" com quantidade
+                    resto = re.sub(r'^\s*[A-Z]{4}\d{1,2}\s*-', '', linha.strip())
 
-            linhas_y = {}
-            for w in palavras:
-                y_chave = round(w["top"] / 5) * 5
-                linhas_y.setdefault(y_chave, []).append(w)
+                    # Captura os valores em R$ (o 1º é Preço de fechamento, o 2º é Valor Atualizado)
+                    valores_rs = re.findall(r'R\$\s*([\d.,]+)', resto)
+                    antes_rs = resto.split("R$")[0] if "R$" in resto else ""
+                    qtds = re.findall(r'\b(\d+(?:\.\d{3})*)\b', antes_rs)
 
-            for y in sorted(linhas_y.keys()):
-                linha_w = sorted(linhas_y[y], key=lambda item: item["x0"])
-                texto_esq = " ".join(w["text"] for w in linha_w if w["x0"] < 260)
-
-                ticker_m = re.match(r'^([A-Z]{4}\d{1,2})\s*-', texto_esq.upper())
-                if not ticker_m:
-                    continue
-                ticker = ticker_m.group(1)
-
-                qtd = 0
-                preco = 0.0
-                for w in linha_w:
-                    txt = w["text"].strip()
-                    centro_x = (w["x0"] + w["x1"]) / 2
-
-                    # Busca número inteiro próximo à coluna Quantidade (±55 pts)
-                    if abs(centro_x - x_qtd) <= 55 and re.fullmatch(r'\d+(?:\.\d{3})*', txt):
-                        qtd = int(txt.replace(".", ""))
-                    # Busca valor decimal próximo à coluna Preço (±55 pts)
-                    elif abs(centro_x - x_preco) <= 55 and re.fullmatch(r'[\d.,]+', txt) and "," in txt:
-                        preco = limpar_numero(txt)
-
-                if qtd > 0 and preco > 0:
-                    if ticker not in consolidado:
-                        consolidado[ticker] = {"Qtd": 0, "Preco": preco}
-                    consolidado[ticker]["Qtd"] += qtd
+                    if valores_rs and qtds:
+                        qtd = int(qtds[-1].replace(".", ""))
+                        preco = limpar_numero(valores_rs[0])
+                        if qtd > 0 and preco > 0:
+                            if ticker not in consolidado:
+                                consolidado[ticker] = {"Qtd": 0, "Preco": preco}
+                            consolidado[ticker]["Qtd"] += qtd
 
         return [
             {
@@ -179,6 +157,7 @@ def extrair_nota_bb(arquivo_pdf):
             }
             for t, info in consolidado.items()
         ]
+
 
     # B) DETALHAMENTO DE ORDEM DO BB INVESTIMENTOS
     ordens = []

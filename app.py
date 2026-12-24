@@ -378,8 +378,64 @@ if dados:
         st.info("Nenhuma posição em aberto no momento.")
 
     if lucro_realizado:
-        st.subheader("💰 Resultado em Vendas (Swing Trade)")
-        st.dataframe(pd.DataFrame(lucro_realizado), width="stretch", hide_index=True)
+        st.divider()
+        st.subheader("💰 Resultado Mensal em Vendas (Swing Trade)")
+
+        df_vendas = pd.DataFrame(lucro_realizado)
+        df_vendas["Data_dt"] = pd.to_datetime(df_vendas["Data"], format="%d/%m/%Y", errors="coerce")
+        df_vendas["Mes_Ano"] = df_vendas["Data_dt"].dt.to_period("M").astype(str)
+
+        # Filtro opcional por Ano nas vendas
+        anos_vendas = ["Todos"] + sorted(df_vendas["Data_dt"].dt.year.dropna().astype(int).unique().tolist(), reverse=True)
+        ano_v_sel = st.selectbox("📅 Filtrar Vendas por Ano:", anos_vendas, key="filtro_ano_vendas")
+
+        df_v_filt = df_vendas if ano_v_sel == "Todos" else df_vendas[df_vendas["Data_dt"].dt.year == ano_v_sel]
+
+        # Métricas gerais do período filtrado
+        res_total = df_v_filt["Resultado"].sum()
+        res_acoes = df_v_filt[df_v_filt["Classe"].isin(["Ação", "BDR"])]["Resultado"].sum()
+        res_fiis = df_v_filt[df_v_filt["Classe"] == "FII / FI-Infra"]["Resultado"].sum()
+
+        v1, v2, v3 = st.columns(3)
+        v1.metric("Resultado Total", f"R$ {res_total:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
+        v2.metric("Ações / BDRs", f"R$ {res_acoes:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
+        v3.metric("FIIs / FI-Infras", f"R$ {res_fiis:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
+
+        # Abas: Resumo Mensal (Tabela + Gráfico) e Histórico Operação a Operação
+        tab_v1, tab_v2 = st.tabs(["📊 Consolidado Mensal", "📋 Operações Detalhadas"])
+
+        with tab_v1:
+            resumo_mensal = df_v_filt.pivot_table(
+                index="Mes_Ano",
+                columns="Classe",
+                values="Resultado",
+                aggfunc="sum",
+                fill_value=0.0
+            ).sort_index()
+
+            resumo_mensal["Total do Mês"] = resumo_mensal.sum(axis=1)
+
+            # Gráfico de barras mensal
+            st.bar_chart(resumo_mensal.drop(columns=["Total do Mês"]))
+
+            # Tabela formatada em Reais
+            df_mensal_fmt = resumo_mensal.reset_index().rename(columns={"Mes_Ano": "Mês/Ano"})
+            for col in df_mensal_fmt.columns:
+                if col != "Mês/Ano":
+                    df_mensal_fmt[col] = df_mensal_fmt[col].apply(
+                        lambda x: f"{'+' if x > 0 else ''}R$ {x:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+                    )
+            st.dataframe(df_mensal_fmt, width="stretch", hide_index=True)
+
+        with tab_v2:
+            df_det = df_v_filt[["Data", "Ticker", "Classe", "Qtd", "Resultado"]].sort_values(
+                by="Data", key=lambda s: pd.to_datetime(s, format="%d/%m/%Y"), ascending=False
+            ).copy()
+            df_det["Resultado"] = df_det["Resultado"].apply(
+                lambda x: f"{'+' if x > 0 else ''}R$ {x:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+            )
+            st.dataframe(df_det, width="stretch", hide_index=True)
+
 else:
     st.info("Sua planilha está vazia. Abra a aba acima para importar sua primeira nota de corretagem.")
 

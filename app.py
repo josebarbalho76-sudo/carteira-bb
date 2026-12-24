@@ -335,10 +335,11 @@ if dados:
 else:
     st.info("Sua planilha está vazia. Abra a aba acima para importar sua primeira nota de corretagem.")
 
-
 # 6. GESTÃO DE PROVENTOS (DIVIDENDOS / JCP / RENDIMENTOS)
 st.divider()
 st.subheader("💸 Proventos (Recebidos e a Receber)")
+
+COLUNAS_PROVENTOS = ["Data", "Ticker", "Tipo", "Status", "Valor_Liquido"]
 
 @st.cache_resource
 def conectar_aba_proventos():
@@ -346,82 +347,101 @@ def conectar_aba_proventos():
     client = gspread.service_account_from_dict(credenciais)
     planilha = client.open_by_key("1r3dDlYJvM5RQxa09mjWNU1Tmj6Su4YnYKVsTXZ0e7s8")
     try:
-        return planilha.worksheet("Proventos")
+        aba = planilha.worksheet("Proventos")
     except gspread.WorksheetNotFound:
-        aba = planilha.add_worksheet(title="Proventos", rows="1000", cols="6")
-        aba.append_row(["Data", "Ticker", "Tipo", "Status", "Valor_Liquido"])
-        return aba
+        aba = planilha.add_worksheet(title="Proventos", rows="2000", cols="6")
+        aba.append_row(COLUNAS_PROVENTOS)
+    return aba
 
 sheet_prov = conectar_aba_proventos()
 
-with st.expander("📥 Importar Planilha de Proventos da B3 (.xlsx)", expanded=False):
-    arq_prov = st.file_uploader("Envie o Excel exportado da Área do Investidor B3", type=["xlsx", "xls"])
+with st.expander("📥 Importar Planilha de Proventos da B3 (.csv ou .xlsx)", expanded=False):
+    arq_prov = st.file_uploader("Envie o arquivo exportado da Área do Investidor B3", type=["csv", "xlsx", "xls"])
     if arq_prov and st.button("Importar Proventos"):
-        df_b3 = pd.read_excel(arq_prov)
-        df_b3.columns = [c.strip() for c in df_b3.columns]
-        
-        # Mapeamento padrão das colunas exportadas pela B3
+        if arq_prov.name.lower().endswith(".csv"):
+            df_b3 = pd.read_csv(arq_prov, sep=None, engine="python")
+        else:
+            df_b3 = pd.read_excel(arq_prov)
+
+        df_b3.columns = [str(c).strip() for c in df_b3.columns]
+
         col_data = next((c for c in df_b3.columns if "Pagamento" in c or "Data" in c), None)
         col_prod = next((c for c in df_b3.columns if "Produto" in c or "Ativo" in c), None)
         col_tipo = next((c for c in df_b3.columns if "Evento" in c or "Tipo" in c), None)
-        col_val = next((c for c in df_b3.columns if "Líquido" in c or "Valor" in c), None)
+        col_val = next((c for c in df_b3.columns if "Líquido" in c or "Liquido" in c or "Valor" in c), None)
 
         if col_data and col_prod and col_val:
-            existentes_p = sheet_prov.get_all_values()
-            chaves_existentes = set(tuple(r[:5]) for r in existentes_p[1:])
+            existentes_p = sheet_prov.get_all_values(value_render_option="FORMATTED_VALUE")
+            if not existentes_p or [c.strip() for c in existentes_p[0][:5]] != COLUNAS_PROVENTOS:
+                sheet_prov.clear()
+                sheet_prov.append_row(COLUNAS_PROVENTOS)
+                existentes_p = [COLUNAS_PROVENTOS]
+
+            contagem_existente = Counter(
+                tuple(str(x).strip() for x in r[:5]) for r in existentes_p[1:] if len(r) >= 5
+            )
+            contagem_lote = Counter()
             novos_prov = []
 
             for _, r in df_b3.iterrows():
                 produto = str(r[col_prod]).strip()
-                ticker_m = re.search(r'\b([A-Z]{4}(?:3|4|5|6|11))\b', produto.upper())
-                if not ticker_m:
+                if not produto or produto.lower() == "nan":
                     continue
-                ticker = ticker_m.group(1)
-                
+
+                # Captura Ações (3,4,5,6), FIIs/Units (11), Recibos (12,13) e BDRs (34)
+                ticker_m = re.search(r'\b([A-Z]{4}\d{1,2})\b', produto.upper())
+                ticker = ticker_m.group(1) if ticker_m else produto.split("-")[0].strip().upper()
+
                 data_raw = pd.to_datetime(r[col_data], dayfirst=True, errors="coerce")
                 if pd.isna(data_raw):
                     continue
+
                 data_str = data_raw.strftime("%d/%m/%Y")
                 status = "A Receber" if data_raw.date() > pd.Timestamp.today().date() else "Recebido"
                 tipo_ev = str(r[col_tipo]).strip() if col_tipo else "Provento"
                 valor = limpar_numero(r[col_val])
 
                 if valor > 0:
-                    linha = [data_str, ticker, tipo_ev, status, formatar_br(valor)]
-                    if tuple(linha) not in chaves_existentes:
-                        novos_prov.append(linha)
-                        chaves_existentes.add(tuple(linha))
+                    chave = (data_str, ticker, tipo_ev, status, formatar_br(valor))
+                    contagem_lote[chave] += 1
+                    if contagem_lote[chave] > contagem_existente[chave]:
+                        novos_prov.append(list(chave))
 
             if novos_prov:
                 sheet_prov.append_rows(novos_prov, value_input_option="USER_ENTERED")
-                st.success(f"{len(novos_prov)} provento(s) importado(s)!")
+                st.success(f"{len(novos_prov)} provento(s) importado(s) com sucesso!")
                 st.rerun()
             else:
-                st.info("Nenhum provento novo encontrado na planilha.")
+                st.info("Nenhum provento novo encontrado (todos já estavam salvos).")
         else:
             st.error(f"Colunas não reconhecidas no arquivo. Encontrado: {list(df_b3.columns)}")
 
 # Exibição dos Gráficos e Resumo de Proventos
-dados_prov = sheet_prov.get_all_values()
+dados_prov = sheet_prov.get_all_values(value_render_option="FORMATTED_VALUE")
 if len(dados_prov) > 1:
-    df_p = pd.DataFrame(dados_prov[1:], columns=dados_prov[0])
-    df_p["Valor"] = df_p["Valor_Liquido"].apply(limpar_numero)
-    df_p["Data_dt"] = pd.to_datetime(df_p["Data"], format="%d/%m/%Y", errors="coerce")
-    df_p["Mes_Ano"] = df_p["Data_dt"].dt.to_period("M").astype(str)
+    cabecalho = [c.strip() for c in dados_prov[0]]
+    if set(COLUNAS_PROVENTOS).issubset(set(cabecalho)):
+        df_p = pd.DataFrame(dados_prov[1:], columns=cabecalho)
+        df_p["Valor"] = df_p["Valor_Liquido"].apply(limpar_numero)
+        df_p["Data_dt"] = pd.to_datetime(df_p["Data"], format="%d/%m/%Y", errors="coerce")
+        df_p["Mes_Ano"] = df_p["Data_dt"].dt.to_period("M").astype(str)
 
-    recebido = df_p[df_p["Status"] == "Recebido"]["Valor"].sum()
-    a_receber = df_p[df_p["Status"] == "A Receber"]["Valor"].sum()
+        recebido = df_p[df_p["Status"] == "Recebido"]["Valor"].sum()
+        a_receber = df_p[df_p["Status"] == "A Receber"]["Valor"].sum()
 
-    c1, c2 = st.columns(2)
-    c1.metric("Total Recebido", f"R$ {recebido:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
-    c2.metric("Provisionado (A Receber)", f"R$ {a_receber:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
+        c1, c2 = st.columns(2)
+        c1.metric("Total Recebido", f"R$ {recebido:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
+        c2.metric("Provisionado (A Receber)", f"R$ {a_receber:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
 
-    tab1, tab2 = st.tabs(["📅 Evolução Mensal", "🏢 Por Ativo"])
-    with tab1:
-        graf_mes = df_p.pivot_table(index="Mes_Ano", columns="Status", values="Valor", aggfunc="sum", fill_value=0)
-        st.bar_chart(graf_mes)
-    with tab2:
-        graf_ativo = df_p.groupby("Ticker")["Valor"].sum().sort_values(ascending=False)
-        st.bar_chart(graf_ativo)
+        tab1, tab2 = st.tabs(["📅 Evolução Mensal", "🏢 Top Ativos"])
+        with tab1:
+            graf_mes = df_p.pivot_table(index="Mes_Ano", columns="Status", values="Valor", aggfunc="sum", fill_value=0)
+            st.bar_chart(graf_mes)
+        with tab2:
+            graf_ativo = df_p.groupby("Ticker")["Valor"].sum().sort_values(ascending=False).head(15)
+            st.bar_chart(graf_ativo)
+    else:
+        st.warning(f"Cabeçalho da aba 'Proventos' inválido ({cabecalho}). Reimporte o arquivo acima para corrigir automaticamente.")
 else:
-    st.info("Nenhum provento cadastrado. Exporte o Excel da B3 e importe acima.")
+    st.info("Nenhum provento cadastrado. Exporte o CSV ou Excel da B3 e importe acima.")
+

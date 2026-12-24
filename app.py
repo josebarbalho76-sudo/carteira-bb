@@ -342,7 +342,7 @@ if dados:
                 custo = info["Custo_Total"]
                 total_investido_geral += custo
 
-                    if cotacao is not None and not math.isnan(cotacao):
+                if cotacao is not None and not math.isnan(cotacao):
 
                     saldo_atual = info["Qtd"] * cotacao
                     lucro_aberto = saldo_atual - custo

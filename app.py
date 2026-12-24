@@ -116,7 +116,6 @@ def extrair_nota_bb(arquivo_pdf):
         data_pos = f"31/12/{ano_m.group(1)}" if ano_m else "31/12/2025"
 
         consolidado = {}
-        # Divide o texto inteiro (sem depender de quebra de linha) a cada ocorrência de TICKER + hífen
         partes = re.split(r'(?=\b[A-Z]{4}\d{1,2}\s*[-–])', texto_posicao)
 
         for bloco in partes:
@@ -125,27 +124,27 @@ def extrair_nota_bb(arquivo_pdf):
                 continue
             ticker = ticker_m.group(1).upper()
 
-            # Remove o ticker do início para não confundir o "11" com quantidade
+            # Remove o ticker do início e corta antes do próximo Total/Posição/Rodapé
             resto = re.sub(r'^\s*[A-Z]{4}\d{1,2}\s*[-–]', '', bloco.strip())
-            # Limita o bloco até o próximo "Total" ou "Posição" para não pegar números do rodapé
             resto = re.split(r'(?:Total|Posição\s*-|As informações)', resto)[0]
 
-            # Procura padrão no final do item: QUANTIDADE  R$ PRECO  R$ TOTAL
-            m_vals = re.search(
-                r'\b(\d+(?:\.\d{3})*)\s+R\$\s*([\d.,]+)\s+R\$\s*([\d.,]+)',
-                resto.replace("\n", " ")
-            )
-            if m_vals:
-                qtd = int(m_vals.group(1).replace(".", ""))
-                preco = limpar_numero(m_vals.group(2))
+            # 1) Todos os valores monetários com vírgula (ex: 11,87 e 1.827,98)
+            precos = re.findall(r'\b\d{1,3}(?:\.\d{3})*,\d{2}\b', resto)
+
+            # 2) Todos os números inteiros isolados (sem vírgula, não colados em letras)
+            # Ex: 154, 123, 2500, 4000, 5000 (ignora "2154" de AZZAS 2154 se vier antes da corretora)
+            inteiros = re.findall(r'(?<![A-Z0-9,.])\b(\d{1,6})\b(?![A-Z0-9,.])', resto)
+
+            if precos and inteiros:
+                # A quantidade é sempre o ÚLTIMO número inteiro do bloco do ativo
+                qtd = int(inteiros[-1])
+                # O preço de fechamento é sempre o PRIMEIRO valor com vírgula do bloco
+                preco = limpar_numero(precos[0])
+
                 if qtd > 0 and preco > 0:
                     if ticker not in consolidado:
                         consolidado[ticker] = {"Qtd": 0, "Preco": preco}
                     consolidado[ticker]["Qtd"] += qtd
-
-        if not consolidado:
-            st.error("Diagnóstico — Texto extraído da Página 1 do PDF:")
-            st.code(texto_posicao[:1500])
 
         return [
             {
@@ -159,6 +158,7 @@ def extrair_nota_bb(arquivo_pdf):
             }
             for t, info in consolidado.items()
         ]
+
 
 
     # B) DETALHAMENTO DE ORDEM DO BB INVESTIMENTOS

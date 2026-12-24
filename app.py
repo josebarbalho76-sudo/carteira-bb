@@ -377,18 +377,25 @@ with st.expander("📥 Importar Planilha de Proventos da B3 (.csv ou .xlsx)", ex
                 sheet_prov.append_row(COLUNAS_PROVENTOS)
                 existentes_p = [COLUNAS_PROVENTOS]
 
-            contagem_existente = Counter(
-                tuple(str(x).strip() for x in r[:5]) for r in existentes_p[1:] if len(r) >= 5
-            )
+            # Normaliza registros já salvos no Google Sheets para evitar falsas diferenças
+            contagem_existente = Counter()
+            for r in existentes_p[1:]:
+                if len(r) >= 5:
+                    dt_norm = pd.to_datetime(str(r[0]).strip(), dayfirst=True, errors="coerce")
+                    dt_str = dt_norm.strftime("%d/%m/%Y") if not pd.isna(dt_norm) else str(r[0]).strip()
+                    val_norm = f"{limpar_numero(r[4]):.2f}"
+                    chave_ex = (dt_str, str(r[1]).strip().upper(), str(r[2]).strip(), val_norm)
+                    contagem_existente[chave_ex] += 1
+
             contagem_lote = Counter()
             novos_prov = []
+            ignorados_p = 0
 
             for _, r in df_b3.iterrows():
                 produto = str(r[col_prod]).strip()
                 if not produto or produto.lower() == "nan":
                     continue
 
-                # Captura Ações (3,4,5,6), FIIs/Units (11), Recibos (12,13) e BDRs (34)
                 ticker_m = re.search(r'\b([A-Z]{4}\d{1,2})\b', produto.upper())
                 ticker = ticker_m.group(1) if ticker_m else produto.split("-")[0].strip().upper()
 
@@ -402,17 +409,21 @@ with st.expander("📥 Importar Planilha de Proventos da B3 (.csv ou .xlsx)", ex
                 valor = limpar_numero(r[col_val])
 
                 if valor > 0:
-                    chave = (data_str, ticker, tipo_ev, status, formatar_br(valor))
-                    contagem_lote[chave] += 1
-                    if contagem_lote[chave] > contagem_existente[chave]:
-                        novos_prov.append(list(chave))
+                    chave_comp = (data_str, ticker, tipo_ev, f"{valor:.2f}")
+                    contagem_lote[chave_comp] += 1
+                    if contagem_lote[chave_comp] > contagem_existente[chave_comp]:
+                        novos_prov.append([data_str, ticker, tipo_ev, status, formatar_br(valor)])
+                    else:
+                        ignorados_p += 1
 
             if novos_prov:
-                sheet_prov.append_rows(novos_prov, value_input_option="USER_ENTERED")
-                st.success(f"{len(novos_prov)} provento(s) importado(s) com sucesso!")
+                sheet_prov.append_rows(novos_prov, value_input_option="RAW")
+                st.success(f"{len(novos_prov)} provento(s) novo(s) importado(s)!")
+                if ignorados_p > 0:
+                    st.info(f"{ignorados_p} provento(s) já cadastrado(s) foram ignorados.")
                 st.rerun()
             else:
-                st.info("Nenhum provento novo encontrado (todos já estavam salvos).")
+                st.warning("Todos os proventos deste arquivo já estavam cadastrados na planilha!")
         else:
             st.error(f"Colunas não reconhecidas no arquivo. Encontrado: {list(df_b3.columns)}")
 

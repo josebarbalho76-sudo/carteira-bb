@@ -116,55 +116,69 @@ def extrair_nota_bb(arquivo_pdf):
       txt_p = page.extract_text() or ""
       texto += txt_p + "\n"
 
-  # A) RELATÓRIO ANUAL CONSOLIDADO DA B3
-  if "Relatório anual consolidado" in texto and "Posição" in texto:
-    texto_posicao = texto.split("Proventos recebidos")[0]
-    ano_m = re.search(r"Data:\s*(\d{4})", texto_posicao)
-    data_pos = f"31/12/{ano_m.group(1)}" if ano_m else "31/12/2025"
+     # A) RELATÓRIO ANUAL CONSOLIDADO DA B3 (CORRIGIDO PARA B3SA3 E QUEBRAS DE LINHA)
+    if "Relatório anual consolidado" in texto and "Posição" in texto:
+      texto_posicao = texto.split("Proventos recebidos")[0]
+      ano_m = re.search(r"Data:\s*(\d{4})", texto_posicao)
+      data_pos = f"31/12/{ano_m.group(1)}" if ano_m else "31/12/2025"
 
-    consolidado = {}
-    partes = re.split(r"(?=\b[A-Z]{4}\d{1,2}\s*[-–])", texto_posicao)
+      consolidado = {}
+      # Reconhece tickers padrão (ex: AURE3, BBDC3, BTLG11) E tickers com número no meio (ex: B3SA3)
+      padrao_ticker = r"\b([A-Z0-9]{4}\d{1,2})\s*[-–]"
+      partes = re.split(rf"(?={padrao_ticker})", texto_posicao)
 
-    for bloco in partes:
-      ticker_m = re.match(r"^\s*([A-Z]{4}\d{1,2})\s*[-–]", bloco.strip())
-      if not ticker_m:
-        continue
-      ticker = ticker_m.group(1).upper()
+      for bloco in partes:
+        ticker_m = re.match(rf"^\s*{padrao_ticker}", bloco.strip())
+        if not ticker_m:
+          continue
+        ticker = ticker_m.group(1).upper()
 
-      resto = re.sub(r"^\s*[A-Z]{4}\d{1,2}\s*[-–]", "", bloco.strip())
-      resto = re.split(r"(?:Total|Posição\s*-|As informações)", resto)[0]
+        # Remove o ticker e o nome da empresa (até a palavra ON, PN, PNA, PNB, UNT, CI ou DRN)
+        resto = re.sub(rf"^\s*{padrao_ticker}.*?\b", "", bloco.strip(), count=1)
+        resto = re.split(
+            r"(?:Total|Posição\s*-|As informações|Empréstimos|Garantias)", resto
+        )[0]
 
-      precos = re.findall(r"\b\d{1,3}(?:\.\d{3})*,\d{2}\b", resto)
-      inteiros = re.findall(
-          r"(?<![A-Z0-9,.])\b(\d{1,6})\b(?![A-Z0-9,.])", resto
-      )
+        # Remove "AZZAS 2154" ou números do nome da empresa antes da corretora
+        resto_limpo = re.sub(r"^.*?\b(?:BB BANCO|XP INVESTIMENTOS)", "", resto)
+        if resto_limpo == resto:
+          resto_limpo = resto
 
-      if precos and inteiros:
-        qtd = int(inteiros[-1])
-        preco = limpar_numero(precos[0])
+        # Pega os valores com R$ (Preço de fechamento é o primeiro, Valor atualizado é o segundo)
+        precos = re.findall(r"R\$\s*(\d{1,3}(?:\.\d{3})*,\d{2})", resto_limpo)
+        # Pega o número inteiro isolado que representa a Quantidade (sempre vem ANTES do primeiro "R$")
+        antes_rs = resto_limpo.split("R$")[0] if "R$" in resto_limpo else ""
+        inteiros = re.findall(
+            r"(?<![A-Z0-9,.])\b(\d{1,6})\b(?![A-Z0-9,.])", antes_rs
+        )
 
-        if qtd > 0 and preco > 0:
-          if ticker not in consolidado:
-            consolidado[ticker] = {"Qtd": 0, "Volume": 0.0}
-          consolidado[ticker]["Qtd"] += qtd
-          consolidado[ticker]["Volume"] += qtd * preco
+        if precos and inteiros:
+          qtd = int(inteiros[-1])
+          preco = limpar_numero(precos[0])
 
-    return [
-        {
-            "Data": data_pos,
-            "Tipo": "C",
-            "Ticker": t,
-            "Classe": classificar_ativo(t),
-            "Quantidade": info["Qtd"],
-            "Preco": (
-                round(info["Volume"] / info["Qtd"], 4)
-                if info["Qtd"] > 0
-                else 0.0
-            ),
-            "Taxas": 0.0,
-        }
-        for t, info in consolidado.items()
-    ]
+          if qtd > 0 and preco > 0:
+            if ticker not in consolidado:
+              consolidado[ticker] = {"Qtd": 0, "Volume": 0.0}
+            consolidado[ticker]["Qtd"] += qtd
+            consolidado[ticker]["Volume"] += qtd * preco
+
+      return [
+          {
+              "Data": data_pos,
+              "Tipo": "C",
+              "Ticker": t,
+              "Classe": classificar_ativo(t),
+              "Quantidade": info["Qtd"],
+              "Preco": (
+                  round(info["Volume"] / info["Qtd"], 4)
+                  if info["Qtd"] > 0
+                  else 0.0
+              ),
+              "Taxas": 0.0,
+          }
+          for t, info in consolidado.items()
+      ]
+
 
   # B) DETALHAMENTO DE ORDEM DO BB INVESTIMENTOS
   ordens = []

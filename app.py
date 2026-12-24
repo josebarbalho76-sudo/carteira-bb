@@ -2,10 +2,13 @@ import streamlit as st
 import pdfplumber
 import pandas as pd
 import gspread
+import yfinance as yf
 import re
+from collections import Counter
 
 st.set_page_config(page_title="Carteira BB Swing Trade", layout="centered")
 
+# 1. BLOQUEIO DE ACESSO PRIVADO (SENHA)
 if "autenticado" not in st.session_state:
     st.session_state["autenticado"] = False
 
@@ -24,6 +27,7 @@ if not st.session_state["autenticado"]:
 st.title("📈 Carteira BB Investimentos")
 st.caption("Controle de Swing Trade • Ações, FIIs e FI-Infras")
 
+# 2. CONEXÃO COM GOOGLE SHEETS
 @st.cache_resource
 def conectar_sheets():
     credenciais = dict(st.secrets["gcp_service_account"])
@@ -74,6 +78,22 @@ def limpar_numero(valor):
 
 def formatar_br(numero):
     return f"{numero:.2f}".replace(".", ",")
+
+# 3. BUSCA DE COTAÇÃO ATUAL NA B3 (CACHE DE 5 MINUTOS)
+@st.cache_data(ttl=300, show_spinner=False)
+def buscar_cotacao_b3(ticker):
+    symbol = f"{ticker.strip().upper()}.SA"
+    try:
+        ativo = yf.Ticker(symbol)
+        preco = ativo.fast_info.get("last_price")
+        if preco and preco > 0:
+            return float(preco)
+        hist = ativo.history(period="5d")
+        if not hist.empty:
+            return float(hist["Close"].iloc[-1])
+    except Exception:
+        pass
+    return None
 
 def extrair_nota_bb(arquivo_pdf):
     texto = ""
@@ -146,9 +166,7 @@ def extrair_nota_bb(arquivo_pdf):
 
     return ordens
 
-from collections import Counter
-
-# 3. UPLOAD DE NOTAS OU DETALHAMENTO DE ORDENS (COM BLOQUEIO DE DUPLICIDADE)
+# 4. UPLOAD DE NOTAS OU DETALHAMENTO DE ORDENS
 with st.expander("📥 Importar Nota de Corretagem ou Ordem (PDF)", expanded=False):
     arquivos = st.file_uploader("Selecione um ou mais PDFs do BB Investimentos", type="pdf", accept_multiple_files=True)
     if arquivos and st.button("Processar e Salvar no Google Sheets"):
@@ -157,7 +175,6 @@ with st.expander("📥 Importar Nota de Corretagem ou Ordem (PDF)", expanded=Fal
             sheet.append_row(["Data", "Tipo", "Ticker", "Classe", "Quantidade", "Preco", "Taxas"])
             existentes = [["Data", "Tipo", "Ticker", "Classe", "Quantidade", "Preco", "Taxas"]]
 
-        # Conta quantas vezes cada ordem exata já existe na planilha
         contagem_existente = Counter(
             (r[0].strip(), r[1].strip(), r[2].strip(), str(r[4]).strip(), str(r[5]).strip(), str(r[6]).strip())
             for r in existentes[1:] if len(r) >= 7
@@ -203,9 +220,9 @@ with st.expander("📥 Importar Nota de Corretagem ou Ordem (PDF)", expanded=Fal
         else:
             st.warning("Nenhuma ordem identificada. Verifique se o PDF é uma nota padrão ou detalhamento de ordem do BB.")
 
+# 5. CARREGAR HISTÓRICO E CALCULAR CARTEIRA + COTAÇÕES
 linhas_brutas = sheet.get_all_values(value_render_option="FORMATTED_VALUE")
 dados = [dict(zip(linhas_brutas[0], linha)) for linha in linhas_brutas[1:]] if len(linhas_brutas) > 1 else []
-
 
 if dados:
     df = pd.DataFrame(dados)
@@ -250,25 +267,70 @@ if dados:
                 carteira[t]["Custo_Total"] = 0.0
                 carteira[t]["PM"] = 0.0
 
-    resumo = []
-    for t, info in carteira.items():
-        if info["Qtd"] > 0:
-            resumo.append({
-                "Ativo": t,
-                "Classe": info["Classe"],
-                "Qtd": info["Qtd"],
-                "Preço Médio": f"R$ {info['PM']:.2f}",
-                "Total Investido": f"R$ {info['Custo_Total']:.2f}"
-            })
+    col_titulo, col_btn = st.columns([3, 1])
+    with col_titulo:
+        st.subheader("📊 Posição Atual")
+    with col_btn:
+        if st.button("🔄 Atualizar"):
+            buscar_cotacao_b3.clear()
+            st.rerun()
 
-    st.subheader("📊 Posição Atual")
+    resumo = []
+    total_investido_geral = 0.0
+    patrimonio_atual_geral = 0.0
+
+    with st.spinner("Buscando cotações da B3..."):
+        for t, info in carteira.items():
+            if info["Qtd"] > 0:
+                cotacao = buscar_cotacao_b3(t)
+                custo = info["Custo_Total"]
+                total_investido_geral += custo
+
+                if cotacao is not None:
+                    saldo_atual = info["Qtd"] * cotacao
+                    lucro_aberto = saldo_atual - custo
+                    pct_aberto = (lucro_aberto / custo) * 100 if custo > 0 else 0.0
+                    patrimonio_atual_geral += saldo_atual
+
+                    cotacao_str = f"R$ {cotacao:.2f}"
+                    saldo_str = f"R$ {saldo_atual:.2f}"
+                    sinal = "+" if lucro_aberto >= 0 else ""
+                    lucro_str = f"{sinal}R$ {lucro_aberto:.2f} ({sinal}{pct_aberto:.2f}%)"
+                else:
+                    patrimonio_atual_geral += custo
+                    cotacao_str = "N/D"
+                    saldo_str = f"R$ {custo:.2f}"
+                    lucro_str = "Sem cotação"
+
+                resumo.append({
+                    "Ativo": t,
+                    "Qtd": info["Qtd"],
+                    "Preço Médio": f"R$ {info['PM']:.2f}",
+                    "Cotação Atual": cotacao_str,
+                    "Investido": f"R$ {custo:.2f}",
+                    "Saldo Atual": saldo_str,
+                    "Lucro / Prejuízo": lucro_str
+                })
+
     if resumo:
-        st.dataframe(pd.DataFrame(resumo), use_container_width=True, hide_index=True)
+        lucro_geral = patrimonio_atual_geral - total_investido_geral
+        pct_geral = (lucro_geral / total_investido_geral) * 100 if total_investido_geral > 0 else 0.0
+
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Total Investido", f"R$ {total_investido_geral:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
+        m2.metric("Patrimônio Atual", f"R$ {patrimonio_atual_geral:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
+        m3.metric(
+            "Lucro/Prejuízo Aberto",
+            f"R$ {lucro_geral:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."),
+            f"{pct_geral:+.2f}%"
+        )
+
+        st.dataframe(pd.DataFrame(resumo), width="stretch", hide_index=True)
     else:
         st.info("Nenhuma posição em aberto no momento.")
 
     if lucro_realizado:
         st.subheader("💰 Resultado em Vendas (Swing Trade)")
-        st.dataframe(pd.DataFrame(lucro_realizado), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(lucro_realizado), width="stretch", hide_index=True)
 else:
     st.info("Sua planilha está vazia. Abra a aba acima para importar sua primeira nota de corretagem.")

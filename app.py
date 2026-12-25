@@ -119,10 +119,13 @@ def extrair_nota_bb(arquivo_pdf):
       paginas_words.append(page.extract_words(keep_blank_chars=False))
 
   # A) RELATÓRIO ANUAL CONSOLIDADO DA B3
+
   if "Relatório anual consolidado" in texto and "Posição" in texto:
     texto_posicao = texto.split("Proventos recebidos")[0]
     ano_m = re.search(r"Data:\s*(\d{4})", texto_posicao)
-    data_pos = f"31/12/{ano_m.group(1)}" if ano_m else "31/12/2025"
+    ano_rel = ano_m.group(1) if ano_m else "2025"
+    data_pos = f"28/12/{ano_rel}"
+
 
     consolidado = {}
     partes = re.split(r"(?=\b[A-Z0-9]{4}\d{1,2}\s*[-–])", texto_posicao)

@@ -53,7 +53,12 @@ MAPA_TICKERS = {
     "BODB": "BODB11",
     "BCNA": "BODB11",
     "B3": "B3SA3",
+    "JHSF": "JHSF3",
+    "AUREN": "AURE3",
+    "AZZAS": "AZZA3",
+    "DEXCO": "DXCO3",
 }
+
 
 def identificar_ticker(descricao):
   desc_upper = descricao.upper()

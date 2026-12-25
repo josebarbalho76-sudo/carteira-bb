@@ -595,7 +595,7 @@ if dados:
   patrimonio_atual_geral = 0.0
 
   with st.spinner("Buscando cotações da B3..."):
-    for t, info in carteira.items():
+    for t, info in sorted(carteira.items()):
       if info["Qtd"] > 0:
         cotacao = buscar_cotacao_b3(t)
         custo = info["Custo_Total"]
